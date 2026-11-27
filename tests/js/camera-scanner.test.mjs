@@ -8,10 +8,12 @@ const source = readFileSync('resources/views/livewire/components/circulation/liv
 function camera(Scanner, autoStart = false) {
     const calls = [];
     const events = [];
-    const window = { isSecureContext: true, Html5Qrcode: Scanner, dispatchEvent: event => events.push(event) };
+    const window = { isSecureContext: true, CameraScanner: Scanner, PortalBarcodeDetector: class {}, dispatchEvent: event => events.push(event) };
     class CustomEvent { constructor(type, options) { this.type = type; this.detail = options.detail; } }
-    vm.runInNewContext(source, { window, CustomEvent, console, setTimeout, clearTimeout, Date, Math, Promise });
-    return { scanner: window.liveCameraScanner({ handleScan: (code, id) => { calls.push([code, id]); return Promise.resolve(); } }, autoStart), calls, events };
+    vm.runInNewContext(source, { navigator: { mediaDevices: { getUserMedia() {} } }, window, CustomEvent, console, setTimeout, clearTimeout, Date, Math, Promise });
+    const result = { scanner: window.liveCameraScanner({ handleScan: (code, id) => { calls.push([code, id]); return Promise.resolve(); } }, autoStart), calls, events };
+    result.scanner.$refs = {};
+    return result;
 }
 
 test('borrow and return scans send the code to the input without a camera lookup request', () => {
@@ -49,12 +51,11 @@ test('waits for lookup, suppresses the visible code, and permits deliberate retr
 test('releases a camera that starts after the scanner is closed', async () => {
     let finishStart;
     let stopped = 0;
+    let instance;
     class Scanner {
-        static async getCameras() { return [{ id: 'camera', label: 'camera' }]; }
-        constructor() { this.isScanning = false; }
-        async start() { await new Promise(resolve => { finishStart = resolve; }); this.isScanning = true; }
-        async stop() { stopped++; this.isScanning = false; }
-        clear() {}
+        constructor() { instance = this; this.isScanning = false; this.cancelled = false; }
+        async start() { await new Promise(resolve => { finishStart = resolve; }); this.isScanning = !this.cancelled; }
+        stop() { stopped++; this.cancelled = true; this.isScanning = false; }
     }
     const { scanner } = camera(Scanner);
     const starting = scanner.startScanner();
@@ -63,6 +64,7 @@ test('releases a camera that starts after the scanner is closed', async () => {
     finishStart();
     await starting;
     assert.equal(stopped, 1);
+    assert.equal(instance.isScanning, false);
     assert.equal(scanner.scanner, null);
     assert.equal(scanner.isPaused, true);
 });

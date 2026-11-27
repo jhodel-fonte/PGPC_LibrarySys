@@ -25,12 +25,15 @@ class PersonalRecommendationsTest extends TestCase
     {
         $user = Account::factory()->create(['role_id' => 4]);
         $first = $this->catalogBook('1111111111', 'First recommendation');
+        $first->update(['publication_year' => '2024']);
+        $first->books()->first()->update(['location' => 'Second Floor']);
         $second = $this->catalogBook('2222222222', 'Second recommendation');
         $this->catalogBook('3333333333', 'Another catalog book');
         \App\Models\UserRecommendation::storeRecommendations($user->id, [$second->isbn, $first->isbn]);
 
         $page = Livewire::actingAs($user)->test(\App\Livewire\Pages\Reservation\Index::class);
         $page->assertSeeInOrder(['Second recommendation', 'First recommendation'])->assertDontSee('Another catalog book');
+        $page->assertSeeInOrder(['First recommendation', '1 copy available', 'Call number', 'TEST', 'Location', 'Second Floor', 'ISBN', $first->isbn, 'Publication year', '2024']);
         $page->set('search', 'Another catalog book')->assertSee('Search results')->assertSee('Another catalog book')->assertDontSee('First recommendation');
         $page->call('showRecommendations')->assertSee('Recommended for you')->assertSee('First recommendation');
     }

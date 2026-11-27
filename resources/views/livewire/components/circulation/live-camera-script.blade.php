@@ -31,8 +31,7 @@
                     this.scanner = null;
                     if (!scanner) return;
                     try {
-                        if (scanner.isScanning) await scanner.stop();
-                        scanner.clear();
+                        scanner.stop();
                     } catch (error) {
                         console.warn('Could not release camera:', error);
                     }
@@ -49,36 +48,24 @@
                     try {
                         if (this.cleanup) await this.cleanup;
                         await this.cleanScannerInstance();
-                        for (let i = 0; i < 60 && !window.Html5Qrcode && generation === this.generation && !this.destroyed; i++) {
+                        for (let i = 0; i < 60 && !window.CameraScanner && generation === this.generation && !this.destroyed; i++) {
                             await new Promise(resolve => setTimeout(resolve, 100));
                         }
                         if (generation !== this.generation || !this.enabled || this.destroyed) return;
-                        if (!window.Html5Qrcode) throw new Error('Scanner library is unavailable. Reload the page and try again.');
-                        const config = { fps: 20, aspectRatio: 1.0 };
+                        if (!window.CameraScanner) throw new Error('Scanner library is unavailable. Reload the page and try again.');
+                        if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires HTTPS or localhost and a supported browser.');
                         const onSuccess = code => this.detectCode(code);
                         const onFailure = () => {
                             if (this.lastCode && Date.now() - this.lastSeen > 1000) this.lastCode = '';
                         };
-                        let devices = [];
-                        try { devices = await window.Html5Qrcode.getCameras(); } catch (_) {}
-                        if (generation !== this.generation || !this.enabled || this.destroyed) return;
-                        const back = devices.find(device => /back|rear|environment/i.test(device.label));
-                        const candidates = [back?.id || devices[0]?.id, { facingMode: 'environment' }, { facingMode: 'user' }].filter(Boolean);
-                        let lastError;
-                        for (const candidate of candidates) {
+                        this.scanner = new window.CameraScanner(this.$refs.cameraVideo, this.$refs.detectionOverlay, new window.PortalBarcodeDetector());
+                        await this.scanner.start(onSuccess, onFailure, error => {
                             if (generation !== this.generation || !this.enabled || this.destroyed) return;
-                            this.scanner = new window.Html5Qrcode('reader-viewfinder');
-                            try {
-                                await this.scanner.start(candidate, config, onSuccess, onFailure);
-                                lastError = null;
-                                break;
-                            } catch (error) {
-                                lastError = error;
-                                await this.cleanScannerInstance();
-                            }
-                        }
+                            this.permissionError = true;
+                            this.cameraErrorTitle = 'Scanner unavailable';
+                            this.cameraErrorMsg = String(error?.message || error);
+                        });
                         if (generation !== this.generation || !this.enabled || this.destroyed) return;
-                        if (lastError) throw lastError;
                         this.scanMessage = 'Point the camera at a QR code or barcode.';
                     } catch (error) {
                         if (generation !== this.generation || !this.enabled || this.destroyed) return;
@@ -153,7 +140,7 @@
                     this.isPaused = true;
                     this.generation++;
                     this.retryScan();
-                    if (!this.isRequesting) this.cleanup = this.cleanScannerInstance();
+                    this.cleanup = this.cleanScannerInstance();
                 },
                 toggleScanner() {
                     if (this.enabled && !this.isPaused) this.stopScanner();

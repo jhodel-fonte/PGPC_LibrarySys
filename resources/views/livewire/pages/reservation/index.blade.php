@@ -6,7 +6,7 @@
         <!-- ======================================================== -->
         <div class="student-page-heading flex flex-col justify-between gap-4">
             <div>
-                <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-[#102B70]">Find &amp; Reserve Books</h1>
+                <h1 class="text-3xl font-bold tracking-tight text-[#102B70]">Find &amp; Reserve Books</h1>
                 <p class="mt-1 text-base font-medium text-slate-500">
                     Find a book and request a hold. Once approved, collect it at the circulation desk by your pickup deadline.
                 </p>
@@ -41,28 +41,37 @@
         <!-- ======================================================== -->
         <div class="rounded-xl border border-[#E2E8F0] bg-white p-4 sm:p-5  space-y-4">
             <div class="student-catalog-filters grid min-w-0 grid-cols-1 gap-3">
-                <!-- Search bar: 56px height, 16px radius -->
-                <div class="relative min-w-0">
-                    <input
-                        type="text"
-                        wire:model.live.debounce.300ms="search"
-                        aria-label="Search books" placeholder="Search title, author, ISBN..."
-                        class="h-12 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 pr-16 text-base font-medium text-[#0F172A] placeholder-slate-400 transition-all focus:border-[#102B70] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#EFF6FF]"
-                    >
-                    @if($search)
-                        <button
-                            type="button"
-                            wire:click="$set('search', '')"
-                            class="absolute inset-y-0 right-0 px-3 text-base font-medium text-slate-600 hover:text-[#102B70]"
+                <div class="min-w-0">
+                    <label for="reservation-book-search" class="mb-1.5 block text-sm font-semibold text-slate-700">Search books</label>
+                    <div class="relative">
+                        <input
+                            id="reservation-book-search"
+                            type="text"
+                            wire:model.live.debounce.300ms="search"
+                            placeholder="Title, author, or ISBN"
+                            @class([
+                                'h-12 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base text-slate-900 placeholder-slate-500 focus:border-[#102B70] focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-50',
+                                'pr-16' => $search,
+                            ])
                         >
-                        Clear</button>
-                    @endif
+                        @if($search)
+                            <button
+                                type="button"
+                                wire:click="$set('search', '')"
+                                class="absolute inset-y-0 right-0 px-3 text-base font-medium text-slate-600 hover:text-[#102B70]"
+                            >
+                                Clear
+                            </button>
+                        @endif
+                    </div>
                 </div>
 
-                <div class="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <div class="min-w-0">
+                    <label for="reservation-category" class="mb-1.5 block text-sm font-semibold text-slate-700">Category</label>
                     <select
+                        id="reservation-category"
                         wire:model.live="selectedCategory"
-                        aria-label="Filter books by category" class="h-12 w-full min-w-0 max-w-full rounded-xl border border-[#CBD5E1] bg-white px-4 text-base font-bold text-[#334155] transition-all hover:border-[#102B70] focus:border-[#102B70] focus:outline-none focus:ring-2 focus:ring-[#EFF6FF] cursor-pointer"
+                        class="h-12 w-full min-w-0 max-w-full rounded-xl border border-[#CBD5E1] bg-white px-4 text-base font-semibold text-[#334155] transition-all hover:border-[#102B70] focus:border-[#102B70] focus:outline-none focus:ring-2 focus:ring-[#EFF6FF] cursor-pointer"
                     >
                         <option value="all">All Categories</option>
                         @foreach($categories as $category)
@@ -84,7 +93,7 @@
         @endphp
         <div class="flex flex-wrap items-end justify-between gap-3" aria-live="polite">
             <div>
-                <h2 class="text-xl font-bold text-[#102B70]">{{ $filtering ? 'Search results' : ($showRecommended ? 'Recommended for you' : 'Browse all books') }}</h2>
+                <h2 class="text-2xl font-bold text-[#102B70]">{{ $filtering ? 'Search results' : ($showRecommended ? 'Recommended for you' : 'Browse all books') }}</h2>
                 @if(! $filtering && ! $browseAll && $recommendedBooks->isEmpty())
                     <p class="mt-1 text-sm text-slate-600">No recommendations are available right now. Browse the catalog below.</p>
                 @elseif($showRecommended)
@@ -113,41 +122,50 @@
                     $availableCopiesCount = $item->books->count();
                     $firstCopy = $item->books->first();
                     $coverUrl = $item->cover_url ?: asset('images/' . config('settings.book_covers.default', 'book-cover.webp'));
+                    $year = $item->publication_year ?: $bdata?->copyright_year;
+                    $details = array_filter([
+                        'Call number' => $item->call_number,
+                        'Location' => $firstCopy?->location,
+                        'ISBN' => $item->isbn,
+                        'Publication year' => $year,
+                    ]);
                 @endphp
-                    <div class="group rounded-xl border border-[#E2E8F0] bg-white p-4 transition-all flex flex-col justify-between">
-                    <div class="min-w-0 space-y-3">
-                        <!-- Book Cover and Badges -->
-                        <div class="relative rounded-xl bg-[#F8FAFC] flex items-center justify-center border border-slate-100 p-3">
+                <article wire:key="catalog-book-{{ $item->id }}" class="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4">
+                    <div class="flex items-start gap-3">
+                        <div class="flex w-16 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-1.5 sm:w-20">
                             <img
                                 src="{{ $coverUrl }}"
-                                alt="{{ $title }}"
-                                loading="lazy" width="80" height="120" class="h-28 w-20 object-contain"
+                                alt=""
+                                loading="lazy" width="80" height="120" class="h-20 w-full object-contain sm:h-24"
                                 onerror="this.src='{{ asset('images/book-cover.webp') }}'"
                             >
-                            <span class="absolute top-2 left-2 px-2 py-1 rounded-md text-xs font-bold bg-white text-[#102B70] border border-[#CBD5E1] ">
+                        </div>
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <p class="text-sm font-semibold text-[#102B70]">{{ $categoryName }}</p>
+                            <h3 class="text-xl font-bold leading-snug text-slate-900">{{ $title }}</h3>
+                            <p class="text-base leading-snug text-slate-600">By {{ $authors }}</p>
+                            <p @class([
+                                'mt-2 inline-block rounded-md px-2 py-1 text-sm font-semibold',
+                                'bg-emerald-50 text-emerald-800' => $availableCopiesCount > 0,
+                                'bg-amber-50 text-amber-900' => $availableCopiesCount === 0,
+                            ])>
                                 {{ $availableCopiesCount ? $availableCopiesCount . ' ' . \Illuminate\Support\Str::plural('copy', $availableCopiesCount) . ' available' : 'No copies available' }}
-                            </span>
-                        </div>
-
-                        <!-- Book Details -->
-                        <div class="space-y-1">
-                            <span class="text-xs font-semibold text-[#102B70] uppercase tracking-wide block">
-                                {{ $categoryName }}
-                            </span>
-                            <h3 class="text-base font-bold text-[#0F172A] line-clamp-2 group-hover:text-[#102B70] transition-colors leading-snug" title="{{ $title }}">
-                                {{ $title }}
-                            </h3>
-                            <p class="text-sm text-slate-500 line-clamp-2 font-medium">By {{ $authors }}</p>
-                        </div>
-
-                        <div class="pt-2 text-sm text-slate-500 break-words space-y-0.5 border-t border-slate-100">
-                            @if($item->call_number)<div>Call No: {{ $item->call_number }}</div>@endif
-                            @if($firstCopy?->location)<div>Location: {{ $firstCopy->location }}</div>@endif
+                            </p>
                         </div>
                     </div>
 
-                    <!-- Action Button -->
-                    <div class="pt-4 mt-3 border-t border-slate-100">
+                    @if($details)
+                        <dl class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+                            @foreach($details as $label => $value)
+                                <div class="min-w-0">
+                                    <dt class="text-slate-600">{{ $label }}</dt>
+                                    <dd class="font-semibold text-slate-900">{{ $value }}</dd>
+                                </div>
+                            @endforeach
+                        </dl>
+                    @endif
+
+                    <div class="mt-auto pt-4">
                         <button
                             type="button"
                             wire:click="openReservationModal({{ $item->id }})"
@@ -156,7 +174,7 @@
                             <span>{{ $availableCopiesCount ? 'Reserve' : 'Join waitlist' }}</span>
                         </button>
                     </div>
-                </div>
+                </article>
             @empty
                 <div class="col-span-full py-16 text-center bg-white rounded-xl border border-[#E2E8F0] p-6 space-y-3">
                     <h3 class="text-lg font-bold text-[#102B70]">No books found</h3>

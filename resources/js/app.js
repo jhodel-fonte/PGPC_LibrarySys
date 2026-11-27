@@ -1,9 +1,13 @@
 import notificationCenter from './notification-center';
 window.notificationCenter = notificationCenter;
-import { Html5Qrcode } from 'html5-qrcode';
+import { BarcodeDetector, prepareZXingModule } from 'barcode-detector/ponyfill';
+import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
+import { CameraScanner } from './camera-scanner';
 import { saveQrImage } from './qr-image';
 window.saveQrImage = saveQrImage;
-window.Html5Qrcode = Html5Qrcode;
+prepareZXingModule({ overrides: { locateFile: (path, prefix) => path.endsWith('.wasm') ? wasmUrl : prefix + path } });
+window.CameraScanner = CameraScanner;
+window.PortalBarcodeDetector = BarcodeDetector;
 
 import tallstackui_chart from '../../vendor/tallstackui/tallstackui/src/Components/Chart/alpine.js';
 

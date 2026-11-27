@@ -91,47 +91,19 @@
             <div :class="hasActiveScan ? 'border-[#FCC719]' : 'border-white/60'" class="absolute bottom-3.5 left-3.5 w-5 h-5 border-b-2 border-l-2 rounded-bl z-20 pointer-events-none transition-colors duration-200"></div>
             <div :class="hasActiveScan ? 'border-[#FCC719]' : 'border-white/60'" class="absolute bottom-3.5 right-3.5 w-5 h-5 border-b-2 border-r-2 rounded-br z-20 pointer-events-none transition-colors duration-200"></div>
 
-            <!-- Solid Detection Target Frame (Clean institutional detection, no arcade neon glow) -->
-            <div x-show="hasActiveScan" class="absolute z-20 pointer-events-none w-28 h-28 border-2 border-[#FCC719] rounded-xl flex items-center justify-center">
-            </div>
+            <!-- Tracks the detected corners in the video coordinate space. -->
+            <svg x-ref="detectionOverlay" preserveAspectRatio="xMidYMid meet" class="absolute inset-0 z-20 h-full w-full pointer-events-none" aria-hidden="true"></svg>
 
             <!-- Floating Subtitle Status Pill (Accessible aria-live) -->
             <div aria-live="polite" class="absolute bottom-2 left-1/2 transform -translate-x-1/2 z-20 py-1.5 px-4 bg-[#071943]/90 backdrop-blur-xs rounded-lg border border-white/10 flex items-center justify-center text-center max-w-[92%] transition-all duration-200">
                 <p x-text="scanMessage" :class="scanSuccess ? 'text-[#BBF7D0]' : 'text-white'" class="text-xs leading-normal"></p>
             </div>
 
-            <!-- Target Div element for HTML5 QR Code Scanner -->
-            <div id="reader-viewfinder" class="absolute z-10 w-full h-full overflow-hidden bg-[#0F172A]"></div>
+            <!-- Unmirrored video shares its contain scaling with the tracking overlay. -->
+            <video x-ref="cameraVideo" autoplay muted playsinline class="absolute inset-0 z-10 h-full w-full object-contain bg-[#0F172A]" aria-label="Live QR code and barcode camera preview"></video>
         </div>
 
     </div>
     <button type="button" x-show="!isPaused && !permissionError && lastCode && (!hasActiveScan || scanTimedOut)" @click="retryScan()" class="min-h-11 self-center rounded-lg px-3 text-sm font-semibold text-[#102B70] underline" x-cloak>Scan this code again</button>
 
-    <!-- Styles for html5-qrcode generated stream video and canvas nodes -->
-    <style>
-        #reader-viewfinder {
-            width: 100% !important;
-            height: 100% !important;
-            position: absolute !important;
-            top: 0 !important;
-            left: 0 !important;
-            background-color: #0F172A !important;
-        }
-        #reader-viewfinder video {
-            width: 100% !important;
-            height: 100% !important;
-            object-fit: contain !important;
-            transform: scaleX(-1);
-            background-color: #0F172A !important;
-        }
-        #reader-viewfinder canvas {
-            position: absolute !important;
-            top: 0 !important;
-            left: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
-            z-index: 12 !important;
-            pointer-events: none !important;
-        }
-    </style>
 </div>

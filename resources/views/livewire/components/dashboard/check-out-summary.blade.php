@@ -1,6 +1,16 @@
-<div x-data="{ selectedDueDate: @js($dueDate) }" class="workstation-summary bg-white rounded-3xl border border-[#E2E8F0] p-6 shadow-[0_4px_20px_rgba(0,0,0,0.02)] flex-1 flex flex-col h-auto lg:h-full lg:overflow-hidden">
+<div x-data="{ selectedDueDate: @js($dueDate) }" class="workstation-summary bg-white rounded-xl border border-[#E2E8F0] p-4 sm:p-5 flex-1 flex flex-col h-auto lg:h-full lg:overflow-hidden">
     <div class="flex flex-col gap-3 shrink-0">
-        <h3 class="text-xs font-bold text-[#102B70] uppercase tracking-wider">Borrow Summary</h3>
+        <h3 class="text-base font-bold text-[#102B70]">Borrow Summary</h3>
+
+        <section aria-label="Borrower" class="border-b border-slate-200 pb-3">
+            <h4 class="text-xs font-semibold text-slate-600">Student</h4>
+            @if($scannedMember)
+                <p class="mt-1 break-words text-base font-semibold leading-snug text-slate-900">{{ $scannedMember['name'] }}</p>
+                <p class="mt-1 break-words text-sm tabular-nums text-slate-600">{{ $scannedMember['school_id'] }}</p>
+            @else
+                <p class="mt-1 text-sm text-slate-600">No student selected.</p>
+            @endif
+        </section>
 
         <div class="flex flex-col gap-0.5 text-sm font-semibold">
             <!-- Books Count Row -->
