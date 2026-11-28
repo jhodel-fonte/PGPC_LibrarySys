@@ -568,6 +568,7 @@ class CatalogSpreadsheetImportService
                     $importedCount++;
                 }
             } catch (Throwable $exception) {
+                $context = $import->source_type === 'marc' ? null : $this->createCatalogContext($options);
                 $row->update([
                     'status' => 'failed',
                     'errors' => [$exception->getMessage()],
@@ -662,23 +663,30 @@ class CatalogSpreadsheetImportService
         $note = !empty($data['note']) ? trim($data['note']) : null;
         $pubYear = $this->year($data['publication_year'] ?? null);
 
-        $bookData = BookData::firstOrCreate(
-            ['book_title' => $title],
-            [
-                'language_id' => $language->id,
-                'subtitle' => $subtitle,
-                'description' => $desc,
-                'series_title' => $series,
-                'note' => $note,
-                'copyright_year' => $pubYear,
-            ]
-        );
-
-        if (!empty($data['author'])) {
-            $authorIds = $this->authorIds($data['author'], $context);
-            if (!empty($authorIds)) {
-                \App\Services\AuditTrail::syncRelationship($bookData, 'authors', $authorIds, false);
-            }
+        $authorIds = !empty($data['author']) ? $this->authorIds($data['author'], $context) : [];
+        $isbn = trim((string) ($data['isbn'] ?? ''));
+        $candidates = BookData::where('book_title', $title)->with('authors');
+        if ($isbn !== '') {
+            $candidates->whereHas('bookDetails', fn ($q) => $q->where('isbn', $isbn));
+        } else {
+            $candidates->whereHas('bookDetails', function ($q) use ($data, $publisher) {
+                $q->where('publisher_id', $publisher->id);
+                $q->where('call_number', trim($data['call_number'] ?? '') ?: 'Unclassified')
+                    ->where('edition', trim($data['edition'] ?? '') ?: null)
+                    ->where('publication_year', $this->year($data['publication_year'] ?? null));
+            });
+        }
+        $bookData = $candidates->get()->first(function ($candidate) use ($authorIds) {
+            $existing = $candidate->authors->modelKeys();
+            $expected = $authorIds;
+            sort($existing); sort($expected);
+            return $existing === $expected;
+        });
+        if (! $bookData) {
+            $bookData = BookData::create(['book_title' => $title, 'language_id' => $language->id,
+                'subtitle' => $subtitle, 'description' => $desc, 'series_title' => $series,
+                'note' => $note, 'copyright_year' => $pubYear]);
+            if ($authorIds) \App\Services\AuditTrail::syncRelationship($bookData, 'authors', $authorIds, false);
         }
         if (!empty($data['categories'])) {
             $catIds = $this->namedIds(Category::class, $data['categories'], $context);
@@ -757,6 +765,7 @@ class CatalogSpreadsheetImportService
             'publisher_id' => $publisher->id,
         ];
         $bookDetail = $isPeriodical ? (($existingIssue ?? null) ?: BookDetail::create(array_merge($identity, $defaults))) : BookDetail::firstOrCreate($identity, $defaults);
+        $bookDetail = BookDetail::whereKey($bookDetail->id)->lockForUpdate()->firstOrFail();
 
         if ($isPeriodical) {
             $bookDetail->periodicalIssue()->firstOrCreate([], $issueValues);

@@ -19,6 +19,8 @@ abstract class TestCase extends BaseTestCase
             throw new \RuntimeException('Tests require an isolated in-memory SQLite database. Refusing to run against the configured database.');
         }
 
+        $app->make(\Illuminate\Http\Client\Factory::class)->preventStrayRequests();
+
         return $app;
     }
 }

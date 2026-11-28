@@ -15,6 +15,15 @@ class FinePaymentTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Schema::create('accounts', fn (Blueprint $table) => $table->id());
+        Schema::create('students', function (Blueprint $table) {
+            $table->id(); $table->string('school_id_number')->nullable();
+            $table->string('first_name')->nullable(); $table->string('last_name')->nullable();
+            $table->softDeletes(); $table->timestamps();
+        });
+        DB::table('students')->insert(['id' => 7, 'school_id_number' => '2026-0001']);
+        (require database_path('migrations/2026_11_01_000002_create_audit_logs_table.php'))->up();
+        (require database_path('migrations/2026_11_01_000003_add_action_context_to_audit_logs.php'))->up();
         Schema::create('fines', function (Blueprint $table) {
             $table->id(); $table->unsignedBigInteger('student_id'); $table->unsignedBigInteger('borrowing_transaction_id')->nullable(); $table->unsignedBigInteger('fine_type_id')->nullable(); $table->decimal('amount', 8, 2);
             $table->string('fine_status'); $table->timestamp('paid_at')->nullable(); $table->timestamps();
@@ -114,10 +123,6 @@ class FinePaymentTest extends TestCase
     }
     public function test_scanning_student_qr_selects_student_and_unknown_code_does_not_change_selection(): void
     {
-        Schema::create('students', function (Blueprint $table) {
-            $table->id(); $table->string('school_id_number')->nullable(); $table->softDeletes(); $table->timestamps();
-        });
-        DB::table('students')->insert(['id' => 7, 'school_id_number' => '2026-0001']);
         $admin = \Mockery::mock(\App\Models\Account::class)->makePartial();
         $admin->shouldReceive('hasRole')->with('Admin')->andReturn(true);
         \Illuminate\Support\Facades\Auth::shouldReceive('user')->andReturn($admin);

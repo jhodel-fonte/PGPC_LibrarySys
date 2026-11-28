@@ -144,6 +144,10 @@ class OpacController extends Controller
             $message = 'A student account is required to place a reservation.';
             return $request->expectsJson() ? response()->json(['success' => false, 'message' => $message], 403) : back()->with('error', $message);
         }
+        if (! $currentUser->hasVerifiedEmail()) {
+            $message = 'Verify your email address before placing a reservation.';
+            return $request->expectsJson() ? response()->json(['success' => false, 'message' => $message, 'redirect' => route('verification.notice')], 403) : redirect()->route('verification.notice');
+        }
         if ($currentUser?->reservations_blocked) {
             $message = 'Your account cannot place reservations. Please contact the library.';
             return $request->expectsJson() ? response()->json(['success' => false, 'message' => $message], 403) : back()->with('error', $message);
@@ -170,63 +174,10 @@ class OpacController extends Controller
                 $message = 'This item is for counter loan only and cannot be reserved online.';
                 return $request->expectsJson() ? response()->json(['success' => false, 'message' => $message], 422) : back()->with('error', $message);
             }
-            if ($detailId) {
-                app(\App\Services\ReservationWaitlistService::class)->allocate($detailId);
-            }
-            $reservation = \App\Services\AuditTrail::transaction('Reservation created', function () use ($bookId, $request) {
-                // Bug fix #7: OPAC passes book_detail_id — resolve an available copy via BookDetail
-                $detail = BookDetail::find($bookId);
-                $detailId = $detail?->id ?? Book::whereKey($bookId)->value('book_detail_id');
-                if ($detailId) {
-                    BookDetail::publicCatalog()->whereDoesntHave('periodicalIssue', fn($q) => $q->where('borrowable', false))->lockForUpdate()->findOrFail($detailId);
-                    if (app(\App\Services\ReservationWaitlistService::class)->hasEligibleWaiter($detailId)) {
-                        throw new \RuntimeException('not_available');
-                    }
-                }
-                $book   = $detail
-                    ? $detail->books()->where('status', 'available')->lockForUpdate()->first()
-                    : Book::where('id', $bookId)->where('status', 'available')->lockForUpdate()->first();
-
-                if (! $book) {
-                    throw new \RuntimeException('not_found');
-                }
-
-                // Bug fix #6: re-check inside the lock (status may have changed between requests)
-                if ($book->status !== 'available') {
-                    throw new \RuntimeException('not_available');
-                }
-
-                $user = Auth::user();
-                $student = $user?->student;
-                \App\Models\Student::whereKey($student->id)->lockForUpdate()->firstOrFail();
-                if (! \App\Services\ReservationSettings::hasCapacity($student->id)) {
-                    throw new \RuntimeException('borrowing_capacity');
-                }
-                if (BookReservation::where('student_id', $student->id)->whereIn('reservation_status_id', [1, 2])->count() >= 3) {
-                    throw new \RuntimeException('reservation_limit');
-                }
-                if (BookReservation::where('student_id', $student->id)->whereIn('reservation_status_id', [1, 2])
-                    ->whereHas('book', fn ($q) => $q->where('book_detail_id', $detailId))->exists()) {
-                    throw new \RuntimeException('duplicate_reservation');
-                }
-
-                $reservation = BookReservation::create([
-                    'book_id'                => $book->id,
-                    'student_id'             => $student?->id,
-                    'account_id'             => $user?->id,
-                    'reservation_status_id'  => 1,
-                    'reservation_date'       => now(),
-                    'due_date'               => \Carbon\Carbon::parse($request->input('pickup_date'), 'Asia/Manila')->setTime(17, 0)->setTimezone(config('app.timezone')),
-                    'comment'                => 'Online OPAC reservation by ' . ($user?->username ?? 'student'),
-                ]);
-
-                $book->update(['status' => 'reserved']);
-
-                app(\App\Services\ReservationNotificationService::class)->notifyStaff($reservation);
-                return $reservation;
-            });
-
-            app(\App\Services\ReservationNotificationService::class)->created($reservation);
+            $reservation = app(\App\Services\ReservationService::class)->create(
+                Auth::user(), (int) Auth::user()->student->id, (int) $detailId, null,
+                $request->input('pickup_date'), 'Online OPAC reservation'
+            );
 
             if (request()->expectsJson()) {
                 return response()->json([
@@ -238,28 +189,17 @@ class OpacController extends Controller
 
             return back()->with('success', 'Book reservation submitted and pending library approval.');
 
-        } catch (\RuntimeException $e) {
-            $message = match ($e->getMessage()) {
-                'not_found' => 'The requested resource copy was not found.',
-                'reservation_limit' => 'You have reached the limit of 3 active reservations.',
-                'borrowing_capacity' => 'Return overdue books or reduce your active loans and reservations before reserving.',
-                'duplicate_reservation' => 'You already have an active reservation for this item.',
-                default => 'This resource is currently not available for reservation.',
-            };
-
-            if ($request->expectsJson()) {
-                return response()->json(['success' => false, 'message' => $message], 422);
-            }
-            return back()->with('error', $message);
-
+        } catch (\DomainException $e) {
+            return $request->expectsJson() ? response()->json(['success' => false, 'message' => $e->getMessage()], 422) : back()->with('error', $e->getMessage());
         } catch (\Throwable $e) {
+            report($e);
             if ($request->expectsJson()) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Reservation failed: ' . $e->getMessage(),
+                    'message' => 'The reservation could not be completed. Please try again.',
                 ], 500);
             }
-            return back()->with('error', 'Failed to submit reservation: ' . $e->getMessage());
+            return back()->with('error', 'The reservation could not be completed. Please try again.');
         }
     }
 

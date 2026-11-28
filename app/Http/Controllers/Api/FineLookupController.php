@@ -11,17 +11,14 @@ class FineLookupController extends Controller
 {
     public function student(string $schoolId): JsonResponse
     {
-        $student = Student::where('school_id_number', $schoolId)->firstOrFail();
-        $fines = $student->fines()->with(['student', 'fineType', 'transaction.book.bookDetail.bookData'])->orderBy('id')->get();
-
+        $fines = app(\App\Queries\FineLookup::class)->forStudent(auth()->user(), $schoolId);
         return response()->json(['data' => $fines->map(fn (Fine $fine) => $this->details($fine))]);
     }
 
-    public function show(Fine $fine): JsonResponse
+    public function show(int $fine): JsonResponse
     {
-        $fine->load(['student', 'fineType', 'transaction.book.bookDetail.bookData']);
-
-        return response()->json(['data' => $this->details($fine)]);
+        $record = app(\App\Queries\FineLookup::class)->find(auth()->user(), $fine);
+        return response()->json(['data' => $this->details($record)]);
     }
 
     private function details(Fine $fine): array

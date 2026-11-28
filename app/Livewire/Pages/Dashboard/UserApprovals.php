@@ -105,222 +105,41 @@ class UserApprovals extends Component
 
     public function approveApplicant(int $accountId): void
     {
-        $account = $this->baseStudentsQuery()
-            ->with('student')
-            ->where('accounts.status_id', 4)
-            ->whereKey($accountId)
-            ->first();
-
-        if (! $account || ! $account->student?->verification_document_path) {
-            $this->closeReview();
-            $this->dispatch('toast', message: 'This account is no longer pending or has no verification document.', type: 'error');
-            return;
-        }
-
-        $updated = DB::transaction(function () use ($account) {
-            $locked = Account::whereKey($account->id)->where('status_id', 4)->lockForUpdate()->first();
-            if (! $locked) return false;
-            $locked->update(['status_id' => 1]);
-
-            $account->student->update([
-                'library_status_id' => 1,
-                'verified_at' => now(),
-                'verified_by' => Auth::id(),
-                'verification_remarks' => null,
-            ]);
-            return true;
-        });
-        if (! $updated) {
-            $this->closeReview();
-            $this->dispatch('toast', message: 'This account is no longer pending review.', type: 'error');
-            return;
-        }
-        Mail::to($account->email)->queue(new AccountApprovalResultEmail($account->fresh('student'), 'approved'));
-
-        $this->selectedIds = array_values(array_diff(array_map('strval', $this->selectedIds), [(string) $accountId]));
-        $this->pageCursors = [];
-        $this->closeReview();
-        $this->dispatch('toast', message: 'Student account approved and activated.', type: 'success');
+        $this->reviewApplicants([$accountId], 'approved');
     }
 
     public function rejectApplicant(int $accountId): void
     {
-        $remarks = trim($this->rejectionRemarks) !== ''
-            ? trim($this->rejectionRemarks)
-            : 'Please upload a clearer verification document.';
-
         $this->validate();
-
-        $account = $this->baseStudentsQuery()
-            ->with('student')
-            ->where('accounts.status_id', 4)
-            ->whereKey($accountId)
-            ->first();
-
-        if (! $account) {
-            $this->closeReview();
-            return;
-        }
-
-        $updated = DB::transaction(function () use ($account, $remarks) {
-            $locked = Account::whereKey($account->id)->where('status_id', 4)->lockForUpdate()->first();
-            if (! $locked) return false;
-            $locked->update(['status_id' => 5]);
-
-            if ($account->student) {
-                $account->student->update([
-                    'verified_at' => now(),
-                    'verified_by' => Auth::id(),
-                    'verification_remarks' => $remarks,
-                ]);
-            }
-            return true;
-        });
-        if (! $updated) {
-            $this->closeReview();
-            $this->dispatch('toast', message: 'This account is no longer pending review.', type: 'error');
-            return;
-        }
-        Mail::to($account->email)->queue(new AccountApprovalResultEmail($account->fresh('student'), 'rejected', $remarks));
-
-        $this->selectedIds = array_values(array_diff(array_map('strval', $this->selectedIds), [(string) $accountId]));
-        $this->pageCursors = [];
-        $this->closeReview();
-        $this->dispatch('toast', message: 'Resubmission requested from student.', type: 'info');
+        $this->reviewApplicants([$accountId], 'rejected', $this->rejectionRemarks);
     }
 
     public function blockApplicant(int $accountId): void
     {
-        $account = $this->baseStudentsQuery()
-            ->with('student')
-            ->where('accounts.status_id', 4)
-            ->whereKey($accountId)
-            ->first();
-
-        if (! $account) {
-            $this->closeReview();
-            return;
-        }
-
-        $days = (int) config('settings.registration.email_block_days', 3);
-        $block = DB::transaction(function () use ($account) {
-            $locked = Account::whereKey($account->id)->where('status_id', 4)->lockForUpdate()->first();
-            if (! $locked) return null;
-            $locked->update(['status_id' => 2]);
-
-            if ($account->student) {
-                $account->student->update([
-                    'verified_at' => now(),
-                    'verified_by' => Auth::id(),
-                    'verification_remarks' => 'Registration rejected. This email is temporarily blocked from registration.',
-                ]);
-            }
-
-            return RegistrationEmailBlocklist::ban($account->email);
-        });
-
-        if (! $block) {
-            $this->closeReview();
-            $this->dispatch('toast', message: 'This account is no longer pending review.', type: 'error');
-            return;
-        }
-        Mail::to($account->email)->queue(new AccountApprovalResultEmail(
-            $account->fresh('student'),
-            'blocked',
-            "Your email is temporarily blocked from registration until {$block->expires_at->format('M d, Y')}.",
-        ));
-
-        $this->selectedIds = array_values(array_diff(array_map('strval', $this->selectedIds), [(string) $accountId]));
-        $this->pageCursors = [];
-        $this->closeReview();
-        $this->dispatch('toast', message: "Registration rejected. The email is blocked for {$days} days.", type: 'info');
+        $this->reviewApplicants([$accountId], 'blocked');
     }
 
     public function bulkApprove(): void
     {
-        $requestedCount = count(array_unique($this->selectedIds));
-        $accounts = DB::transaction(function () {
-            $ids = $this->selectedActionIds(requireDocument: true, lock: true);
-            $accounts = $this->baseStudentsQuery()->with('student')->whereIn('accounts.id', $ids)->get();
-            Account::whereIn('id', $ids)->get()->each->update(['status_id' => 1]);
-
-            Student::whereIn('account_id', $ids)->update([
-                'library_status_id' => 1,
-                'verified_at' => now(),
-                'verified_by' => Auth::id(),
-                'verification_remarks' => null,
-            ]);
-            return $accounts;
-        });
-        foreach ($accounts as $account) {
-            Mail::to($account->email)->queue(new AccountApprovalResultEmail($account->fresh('student'), 'approved'));
-        }
-
-        $this->selectedIds = [];
-        $this->pageCursors = [];
-        $skipped = $requestedCount - $accounts->count();
-        $this->dispatch('toast', message: $accounts->count() . ' student account(s) approved and activated.' . ($skipped ? " {$skipped} skipped (not pending or missing a document)." : ''), type: 'success');
+        $this->reviewApplicants(array_values(array_unique(array_map('intval', $this->selectedIds))), 'approved');
     }
 
     public function bulkReject(): void
     {
-        $requestedCount = count(array_unique($this->selectedIds));
-        $accounts = DB::transaction(function () {
-            $ids = $this->selectedActionIds(requireDocument: false, lock: true);
-            $accounts = $this->baseStudentsQuery()->with('student')->whereIn('accounts.id', $ids)->get();
-            Account::whereIn('id', $ids)->get()->each->update(['status_id' => 5]);
-
-            Student::whereIn('account_id', $ids)->update([
-                'verified_at' => now(),
-                'verified_by' => Auth::id(),
-                'verification_remarks' => 'Please upload a clearer verification document.',
-            ]);
-            return $accounts;
-        });
-        foreach ($accounts as $account) {
-            Mail::to($account->email)->queue(new AccountApprovalResultEmail(
-                $account->fresh('student'),
-                'rejected',
-                'Please upload a clearer verification document.',
-            ));
-        }
-
-        $this->selectedIds = [];
-        $this->pageCursors = [];
-        $skipped = $requestedCount - $accounts->count();
-        $this->dispatch('toast', message: $accounts->count() . ' student account(s) marked as Not Approved.' . ($skipped ? " {$skipped} skipped (no longer pending)." : ''), type: 'info');
+        $this->reviewApplicants(array_values(array_unique(array_map('intval', $this->selectedIds))), 'rejected');
     }
 
-    /**
-     * Only pending student accounts may be changed by bulk actions.
-     *
-     * @return array<int, int>
-     */
-    protected function selectedActionIds(bool $requireDocument = false, bool $lock = false): array
+    private function reviewApplicants(array $ids, string $decision, string $remarks = ''): void
     {
-        $requestedIds = array_values(array_unique(array_filter(
-            array_map('intval', $this->selectedIds),
-            fn (int $id): bool => $id > 0
-        )));
-
-        if ($requestedIds === []) {
-            return [];
-        }
-
-        $query = $this->baseStudentsQuery()
-            ->where('accounts.status_id', 4)
-            ->whereIn('accounts.id', $requestedIds);
-
-        if ($requireDocument) {
-            $query->whereHas('student', fn (Builder $studentQuery) => $studentQuery->whereNotNull('students.verification_document_path'));
-        }
-
-        if ($lock) $query->lockForUpdate();
-
-        return $query
-            ->pluck('accounts.id')
-            ->map(fn ($id): int => (int) $id)
-            ->all();
+        abort_unless(\App\Services\EmployeeRoleService::canEditStudent(), 403);
+        if (! $ids) return;
+        $accounts = app(\App\Services\ApplicantReview::class)->review(auth()->user(), $ids, $decision, $remarks);
+        $count = $accounts->count();
+        $skipped = count($ids) - $count;
+        $this->selectedIds = [];
+        $this->pageCursors = [];
+        $this->closeReview();
+        $this->dispatch('toast', message: "{$count} student account(s) {$decision}.".($skipped ? " {$skipped} skipped (no longer pending or missing a document)." : ''), type: $count ? 'success' : 'error');
     }
 
     protected function baseStudentsQuery(): Builder
@@ -450,6 +269,7 @@ class UserApprovals extends Component
 
     public function render()
     {
+        $this->perPage = in_array($this->perPage, [5, 10, 25, 50], true) ? $this->perPage : 10;
         $base = $this->baseStudentsQuery();
 
         // Status counts grouped in a single lightweight query

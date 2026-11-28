@@ -17,6 +17,21 @@ class Account extends Authenticatable
 {
     use HasFactory, SoftDeletes, Notifiable, Searchable;
 
+    public function hasVerifiedEmail(): bool
+    {
+        return (bool) $this->is_email_verified && $this->email_verified_at !== null;
+    }
+
+    public function markEmailAsVerified(): bool
+    {
+        return $this->forceFill(['is_email_verified' => true, 'email_verified_at' => now()])->save();
+    }
+
+    public function sendEmailVerificationNotification(): void
+    {
+        $this->notify(new \App\Notifications\VerifyAccountEmail());
+    }
+
     protected static function booted(): void
     {
         static::creating(function (self $account) {
@@ -341,6 +356,15 @@ class Account extends Authenticatable
     public function isStudent(): bool
     {
         return StudentRoleService::isStudent($this);
+    }
+
+    public function isDeactivated(): bool
+    {
+        return $this->trashed()
+            || in_array((int) $this->status_id, [2, 3], true)
+            || in_array(strtolower($this->status?->status_name ?? ''), ['inactive', 'disabled', 'suspended', 'deactivated', 'locked'], true)
+            || $this->student()->withTrashed()->whereNotNull('deleted_at')->exists()
+            || $this->librarian()->withTrashed()->whereNotNull('deleted_at')->exists();
     }
 
     /**

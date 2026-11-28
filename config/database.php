@@ -102,12 +102,12 @@ return [
         // Secondary connection strictly for PostgreSQL RLS admin overrides
         'pgsql_admin' => [
             'driver' => 'pgsql',
-            'url' => env('DB_URL'),
+            'url' => env('DB_ADMIN_URL'),
             'host' => env('DB_HOST', '127.0.0.1'),
             'port' => env('DB_PORT', '5432'),
             'database' => env('DB_DATABASE', 'laravel'),
             'username' => env('DB_ADMIN_USERNAME', 'db_admin_user'),
-            'password' => env('DB_ADMIN_PASSWORD', 'admin_password_123'),
+            'password' => env('DB_ADMIN_PASSWORD'),
             'charset' => env('DB_CHARSET', 'utf8'),
             'prefix' => '',
             'prefix_indexes' => true,

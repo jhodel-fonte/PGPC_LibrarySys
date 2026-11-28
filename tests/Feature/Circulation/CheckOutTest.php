@@ -472,7 +472,7 @@ class CheckOutTest extends TestCase
             ->set('createSelectedStudentId', $this->student->id)
             ->set('createSelectedBookId', $this->book->id)
             ->call('submitManualReservation')
-            ->assertDispatched('toast', fn ($event, $params) => str_contains($params['message'], 'maximum limit of 3 active reservations'));
+            ->assertDispatched('toast', fn ($event, $params) => str_contains($params['message'], 'active loans and reservations'));
 
         $this->assertDatabaseMissing('book_reservations', ['book_id' => $this->book->id]);
         $this->assertSame('available', $this->book->fresh()->status);

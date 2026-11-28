@@ -24,7 +24,7 @@
                 <div class="flex justify-between items-center py-2.5 border-b border-[#F1F5F9] {{ $stats['borrow_limit_reached'] ? 'bg-[#FEF2F2] px-2 -mx-2 rounded-md' : '' }}">
                     <span class="{{ $stats['borrow_limit_reached'] ? 'text-[#B91C1C]' : 'text-[#64748B]' }}">Remaining Slots</span>
                     <span class="{{ $stats['borrow_limit_reached'] ? 'text-[#EF4444]' : 'text-[#102B70]' }} font-bold">
-                        {{ $stats['remaining_slots'] }} / 3
+                        {{ $stats['remaining_slots'] }} / {{ (int) \App\Services\LibrarySettings::get('library_config.max_loan_limit') }}
                     </span>
                 </div>
 

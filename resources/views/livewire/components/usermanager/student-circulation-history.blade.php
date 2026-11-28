@@ -206,4 +206,5 @@
             </tbody>
         </table>
     </div>
+    {{ $circulationHistory->links() }}
 </div>

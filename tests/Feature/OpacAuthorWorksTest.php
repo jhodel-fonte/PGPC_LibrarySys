@@ -27,7 +27,7 @@ class OpacAuthorWorksTest extends TestCase
             if ($shared) {
                 $data->authors()->attach($author);
             }
-            $detail = BookDetail::create(['book_data_id' => $data->id, 'catalog_kind' => 'book', 'format' => 'Book', 'call_number' => 'TEST', 'book_type_id' => BookType::query()->value('id'), 'publisher_id' => Publisher::query()->value('id')]);
+            $detail = BookDetail::forceCreate(['id' => BookDetail::max('id') + 10000, 'book_data_id' => $data->id, 'catalog_kind' => 'book', 'format' => 'Book', 'call_number' => 'TEST', 'book_type_id' => BookType::query()->value('id'), 'publisher_id' => Publisher::query()->value('id')]);
             Book::create(['book_detail_id' => $detail->id, 'book_condition_id' => BookCondition::query()->value('id'), 'accession_number' => $title, 'status' => $status]);
             return $detail;
         };

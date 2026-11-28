@@ -61,7 +61,8 @@ class Book extends Model
         $activeLoan = $this->exists && $this->borrowingTransactions()->whereNull('return_date')->whereNull('lost_at')->exists();
         $activeReservation = $this->exists && $this->reservations()->whereIn('reservation_status_id', [1, 2])->exists();
 
-        if (($activeLoan && $status !== 'borrowed') || ($activeReservation && $status !== 'reserved')
+        if (! in_array($status, ['available', 'borrowed', 'reserved', 'damaged', 'lost', 'maintenance'], true)
+            || ($activeLoan && $status !== 'borrowed') || ($activeReservation && $status !== 'reserved')
             || ($status === 'borrowed' && ! $activeLoan) || ($status === 'reserved' && ! $activeReservation)
             || ($conditionName === 'damaged' && ! in_array($status, ['damaged', 'maintenance'], true))
             || ($conditionName === 'lost' && $status !== 'lost')) {

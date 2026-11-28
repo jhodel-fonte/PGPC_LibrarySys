@@ -27,6 +27,9 @@ class ProcessStudentImport implements ShouldQueue
 
     public function handle(): void
     {
+        if (DB::connection(config('queue.connections.database.connection'))->getName() !== DB::connection()->getName()) {
+            throw new \LogicException('Invitation jobs and imported accounts must use the same database connection.');
+        }
         $import = StudentImport::findOrFail($this->importId);
         if ($import->status !== 'importing') return;
         $role = DB::table('roles')->where('name', 'Student')->value('id');
@@ -37,7 +40,7 @@ class ProcessStudentImport implements ShouldQueue
         foreach ($ids as $id) {
             if ($import->fresh()->status !== 'importing') return;
             try {
-                $inviteRowId = DB::transaction(function () use ($id, $role, $status, $libraryStatus) {
+                DB::transaction(function () use ($id, $role, $status, $libraryStatus) {
                     $row = StudentImportRow::lockForUpdate()->findOrFail($id);
                     if ($row->status !== 'pending') return null;
                     $data = $row->data;
@@ -56,15 +59,8 @@ class ProcessStudentImport implements ShouldQueue
                     Student::create(array_merge(collect($data)->only(['school_id_number', 'first_name', 'middle_name', 'last_name', 'program', 'year_level', 'contact_num', 'gender', 'date_of_birth'])->all(),
                         ['account_id' => $account->id, 'library_status_id' => $libraryStatus]));
                     $row->update(['status' => 'imported', 'account_id' => $account->id, 'email_status' => $email ? 'pending' : 'email_required']);
-                    return $email ? $row->id : null;
+                    if ($email) SendStudentImportInvitation::dispatch($row->id)->onConnection('database')->beforeCommit();
                 });
-                if ($inviteRowId) {
-                    try { SendStudentImportInvitation::dispatch($inviteRowId)->onConnection('database'); }
-                    catch (Throwable $exception) {
-                        StudentImportRow::whereKey($inviteRowId)->update(['email_status' => 'failed', 'email_error' => 'Could not queue invitation.']);
-                        report($exception);
-                    }
-                }
             } catch (Throwable $exception) {
                 StudentImportRow::whereKey($id)->where('status', 'pending')->update(['status' => 'failed', 'error' => 'Could not create student. Check for a duplicate ID, username, or email.']);
                 report($exception);
@@ -74,7 +70,7 @@ class ProcessStudentImport implements ShouldQueue
         if ($import->rows()->where('status', 'pending')->exists()) {
             self::dispatch($this->importId)->onConnection('database');
         } else {
-            $import->update(['status' => 'completed']);
+            StudentImport::whereKey($import->id)->where('status', 'importing')->update(['status' => 'completed']);
         }
     }
 

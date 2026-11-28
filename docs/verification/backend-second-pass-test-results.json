@@ -1,0 +1,53 @@
+{
+  "date": "2026-11-28",
+  "timezone": "Asia/Manila",
+  "scope": "C:/Others/Capstone-1/pgpc-lib only",
+  "context": "Uncommitted working tree. Forced in-memory SQLite, fake transports and disposable loopback PostgreSQL 18. No deployment or production database changes.",
+  "regression": {
+    "tool": "phpunit",
+    "result": "passed",
+    "tests": 337,
+    "passed": 337,
+    "assertions": 1420,
+    "duration_ms": 337075
+  },
+  "postgres": {
+    "result": "passed",
+    "checks": [
+      "single-copy checkout",
+      "student capacity",
+      "cancellation versus fulfillment",
+      "copy-count trigger",
+      "fail-closed RLS",
+      "student identity scope",
+      "system scope restoration",
+      "request identity restoration",
+      "failed system scope restoration",
+      "atomic interaction upsert",
+      "checkout versus reservation",
+      "account deletion versus checkout",
+      "duplicate return",
+      "simultaneous waitlist allocation",
+      "extension versus expiration",
+      "duplicate payment",
+      "restricted role concurrency writes",
+      "actual runtime login checkout and return",
+      "runtime audit and interaction writes",
+      "fresh migration requires secure role provisioning"
+    ],
+    "query_plan": "docs/verification/backend-second-pass-loan-query-plan.json"
+  },
+  "static_checks": {
+    "php_files_parsed": 524,
+    "php_parse": "passed",
+    "git_diff_check": "passed",
+    "docker_compose_syntax": "passed (--no-interpolate)",
+    "docker_shell_syntax": "passed (bash -n)"
+  },
+  "limitations": [
+    "Docker Desktop Linux daemon unavailable: image build and storage recreation not tested.",
+    "Production runtime-role configuration, backups, legacy document migration and rollout smoke checks remain operator work.",
+    "XLSX exports reject more than 50,000 total rows; users must narrow filters."
+  ],
+  "disposable_databases": "Both temporary PostgreSQL servers stopped."
+}

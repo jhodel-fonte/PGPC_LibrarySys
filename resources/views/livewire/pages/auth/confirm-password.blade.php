@@ -5,7 +5,7 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
 
-new #[Layout('layouts.guest')] class extends Component
+new #[Layout('components.layouts.app')] class extends Component
 {
     public string $password = '';
 
@@ -29,7 +29,9 @@ new #[Layout('layouts.guest')] class extends Component
 
         session(['auth.password_confirmed_at' => time()]);
 
-        $this->redirectIntended(default: route('admin.dashboard', absolute: false), navigate: true);
+        $dashboard = Auth::user()->isStudent() ? 'student.dashboard'
+            : (Auth::user()->isAdmin() ? 'admin.dashboard' : 'librarian.dashboard');
+        $this->redirectIntended(default: route($dashboard, absolute: false), navigate: true);
     }
 }; ?>
 

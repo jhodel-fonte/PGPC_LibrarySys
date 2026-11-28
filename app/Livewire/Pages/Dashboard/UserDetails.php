@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use App\Services\AccountManagement;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -23,6 +25,7 @@ class UserDetails extends Component
 {
     use WithPagination;
 
+    #[Locked]
     public int|string $id;
     public string $activeTab = 'personal'; // 'personal', 'security', 'activity'
     public string $borrowingFilter = 'all'; // 'all', 'active', 'returned', 'overdue'
@@ -81,12 +84,7 @@ class UserDetails extends Component
     #[Computed]
     public function user()
     {
-        return Account::withTrashed()->with([
-            'role',
-            'status',
-            'student' => fn($q) => $q->withTrashed()->with('libraryStatus'),
-            'librarian' => fn($q) => $q->withTrashed(),
-        ])->find($this->id);
+        return app(\App\Queries\AccountProfiles::class)->account(auth()->user(), isset($this->id) ? (int) $this->id : null);
     }
 
     #[Computed]
@@ -262,22 +260,13 @@ class UserDetails extends Component
         $this->showStatusModal = false;
     }
 
-    public function updateStatus()
+    public function updateStatus(): void
     {
-        $this->validate([
-            'selectedStatusId' => 'required|exists:account_statuses,id',
-        ]);
-
-        $account = Account::findOrFail($this->id);
-        $oldStatus = $account->status?->status_name ?? 'Unknown';
-        $account->update(['status_id' => $this->selectedStatusId]);
-        
-        $newStatus = AccountStatus::find($this->selectedStatusId)?->status_name ?? 'Updated';
-
+        $this->validate(['selectedStatusId' => 'required|integer|exists:account_statuses,id']);
+        app(AccountManagement::class)->setStatus(auth()->user(), (int) $this->id, $this->selectedStatusId);
         $this->showStatusModal = false;
         unset($this->user);
-
-        $this->dispatch('toast', message: "Account status updated from {$oldStatus} to {$newStatus}.", type: 'success');
+        $this->dispatch('toast', message: 'Account status updated.', type: 'success');
     }
 
     public function openEditModal()
@@ -305,79 +294,33 @@ class UserDetails extends Component
         $this->showEditModal = false;
     }
 
-    public function saveProfile()
+    public function saveProfile(): void
     {
-        $this->validate([
-            'editFirstName' => 'required|string|max:100',
-            'editLastName' => 'required|string|max:100',
-            'editEmail' => ['required', 'email', 'max:255', Rule::unique('accounts', 'email')->ignore($this->id)],
-            'editContact' => 'nullable|string|max:30',
+        app(AccountManagement::class)->updateProfile(auth()->user(), (int) $this->id, [
+            'first_name' => $this->editFirstName, 'middle_name' => $this->editMiddleName,
+            'last_name' => $this->editLastName, 'email' => $this->editEmail,
+            'contact_num' => $this->editContact,
+            'program' => $this->editProgram, 'year_level' => $this->editYearLevel,
+            'note' => $this->editNote,
         ]);
-
-        DB::transaction(function () {
-            $account = Account::findOrFail($this->id);
-            $account->update(['email' => $this->editEmail]);
-
-            if ($account->role?->name === 'Librarian' && $account->librarian) {
-                $account->librarian->update([
-                    'first_name' => $this->editFirstName,
-                    'middle_name' => $this->editMiddleName,
-                    'last_name' => $this->editLastName,
-                    'contact_num' => $this->editContact,
-                ]);
-            } elseif ($account->student) {
-                $account->student->update([
-                    'first_name' => $this->editFirstName,
-                    'middle_name' => $this->editMiddleName,
-                    'last_name' => $this->editLastName,
-                    'contact_num' => $this->editContact,
-                    'program' => $this->editProgram,
-                    'year_level' => $this->editYearLevel,
-                    'note' => $this->editNote,
-                ]);
-            }
-        });
-
         $this->showEditModal = false;
         unset($this->user);
-        unset($this->person);
-
-        $this->dispatch('toast', message: 'User profile details updated successfully.', type: 'success');
+        $this->dispatch('toast', message: 'Profile updated successfully.', type: 'success');
     }
 
     #[On('send-password-reset')]
-    public function sendPasswordReset()
+    public function sendPasswordReset(): void
     {
-        $account = $this->user;
-
-        if (!$account || empty($account->email)) {
-            $this->dispatch('toast', message: 'Cannot send password reset: User has no valid email address.', type: 'error');
-            return;
-        }
-
-        try {
-            $token = app('auth.password.broker')->createToken($account);
-            $account->sendPasswordResetNotification($token);
-            $this->dispatch('toast', message: "Password reset instructions sent to {$account->email}.", type: 'success');
-        } catch (\Throwable $e) {
-            $this->dispatch('toast', message: 'Failed to send password reset email: ' . $e->getMessage(), type: 'error');
-        }
+        app(AccountManagement::class)->sendPasswordReset(auth()->user(), (int) $this->id);
+        $this->dispatch('toast', message: 'Password reset instructions sent.', type: 'success');
     }
 
     #[On('toggle-email-verification')]
-    public function toggleEmailVerification()
+    public function toggleEmailVerification(): void
     {
-        $account = Account::findOrFail($this->id);
-        $newVerified = !$account->is_email_verified;
-
-        $account->update([
-            'is_email_verified' => $newVerified,
-            'email_verified_at' => $newVerified ? Carbon::now() : null,
-        ]);
-
+        app(AccountManagement::class)->toggleEmailVerification(auth()->user(), (int) $this->id);
         unset($this->user);
-        $statusStr = $newVerified ? 'Verified' : 'Unverified';
-        $this->dispatch('toast', message: "Email status marked as {$statusStr}.", type: 'success');
+        $this->dispatch('toast', message: 'Email verification updated.', type: 'success');
     }
 
     public function render()

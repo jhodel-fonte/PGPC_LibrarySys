@@ -26,6 +26,17 @@ class AuditTrail
 
     public static function register(): void
     {
+        $privateFields = [
+            \App\Models\Account::class => ['email', 'is_email_verified', 'email_verified_at'],
+            \App\Models\Student::class => ['first_name', 'middle_name', 'last_name', 'contact_num', 'phone_verified_at', 'date_of_birth', 'program', 'year_level', 'note', 'school_id_number', 'library_status_id', 'image_url', 'verification_document_path', 'verified_at', 'verified_by', 'verification_remarks'],
+            \App\Models\Librarian::class => ['first_name', 'middle_name', 'last_name', 'contact_num', 'school_id_number', 'image_url'],
+        ];
+        foreach ($privateFields as $model => $fields) {
+            $model::updated(function (Model $record) use ($fields) {
+                $changed = array_values(array_intersect(array_keys($record->getChanges()), $fields));
+                if ($changed) self::record($record, 'profile_changed', [], ['changed_fields' => $changed]);
+            });
+        }
         foreach (self::FIELDS as $model => $fields) {
             $model::created(fn (Model $record) => self::record($record, 'created', [], Arr::only($record->getAttributes(), $fields)));
             $model::updated(function (Model $record) use ($fields) {
@@ -66,14 +77,14 @@ class AuditTrail
         ]);
     }
 
-    public static function transaction(string $action, callable $callback): mixed
+    public static function transaction(string $action, callable $callback, int $attempts = 1): mixed
     {
         $previousId = self::$groupId;
         $previousAction = self::$groupAction;
         self::$groupId ??= (string) Str::uuid();
         self::$groupAction ??= $action;
         try {
-            return DB::transaction($callback);
+            return DB::transaction($callback, max(1, min(3, $attempts)));
         } finally {
             self::$groupId = $previousId;
             self::$groupAction = $previousAction;

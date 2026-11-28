@@ -9,8 +9,41 @@ services:
       - "443:443"
     volumes:
       - ./ssl:/etc/nginx/ssl
+      - appstorage:/var/www/storage
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     env_file:
       - .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: web_app_user
+      DB_URL: ""
+    depends_on:
+      - db
+    networks:
+      - pgpc-internal
+
+  migrate:
+    image: pgpc-app:latest
+    profiles: ["tools"]
+    command: php artisan migrate --force
+    env_file:
+      - .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: ${DB_MIGRATION_USERNAME:?Set a separate migration owner}
+      DB_PASSWORD: ${DB_MIGRATION_PASSWORD:?Set the migration owner password}
+      DB_URL: ""
+    volumes:
+      - appstorage:/var/www/storage
     depends_on:
       - db
     networks:
@@ -21,13 +54,15 @@ services:
     container_name: pgpc_db
     restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: ${DB_DATABASE}
-      POSTGRES_USER: ${DB_USERNAME}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_USER: ${DB_MIGRATION_USERNAME:?Set a separate migration owner}
+      POSTGRES_PASSWORD: ${DB_MIGRATION_PASSWORD:?Set the migration owner password}
+      DB_RUNTIME_PASSWORD: ${DB_PASSWORD:?Set the web_app_user password}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./docker/provision-roles.sh:/docker-entrypoint-initdb.d/10-runtime-roles.sh:ro
     networks:
       - pgpc-internal
 
@@ -37,10 +72,19 @@ services:
     container_name: pgpc_queue
     restart: unless-stopped
     command: php artisan queue:work database --tries=3 --timeout=1800
+    volumes:
+      - appstorage:/var/www/storage
     env_file:
       - .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: web_app_user
+      DB_URL: ""
     depends_on:
-      - db
+      web:
+        condition: service_healthy
     networks:
       - pgpc-internal
 
@@ -49,10 +93,19 @@ services:
     container_name: pgpc_import_queue
     restart: unless-stopped
     command: php artisan queue:work database --queue=imports --tries=3 --timeout=1800
+    volumes:
+      - appstorage:/var/www/storage
     env_file:
       - .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: web_app_user
+      DB_URL: ""
     depends_on:
-      - db
+      web:
+        condition: service_healthy
     networks:
       - pgpc-internal
 
@@ -61,16 +114,25 @@ services:
     container_name: pgpc_scheduler
     restart: unless-stopped
     command: php artisan schedule:work
+    volumes:
+      - appstorage:/var/www/storage
     env_file:
       - .env
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: web_app_user
+      DB_URL: ""
     depends_on:
-      - db
-      - web
+      web:
+        condition: service_healthy
     networks:
       - pgpc-internal
 
 volumes:
   pgdata:
+  appstorage:
 
 networks:
   pgpc-internal:

@@ -19,10 +19,16 @@ class LostBookService
         }
 
         return AuditTrail::transaction('Book reported lost', function () use ($studentId, $loanId, $librarian, $note) {
+            $reference = BorrowingTransaction::where('school_id', $studentId)->findOrFail($loanId);
+            $detailId = Book::withTrashed()->whereKey($reference->book_id)->value('book_detail_id');
+            \App\Models\BookDetail::withTrashed()->whereKey($detailId)->lockForUpdate()->firstOrFail();
+            app(ReservationWaitlistService::class)->lockStudents($detailId, [$studentId]);
             Student::lockForUpdate()->findOrFail($studentId);
-            $loan = BorrowingTransaction::with(['book.bookDetail', 'borrowType'])->where('school_id', $studentId)
+            Book::withTrashed()->whereKey($reference->book_id)->lockForUpdate()->firstOrFail();
+            $loan = BorrowingTransaction::with(['book' => fn ($q) => $q->withTrashed(), 'book.bookDetail' => fn ($q) => $q->withTrashed(), 'borrowType'])->where('school_id', $studentId)
                 ->whereNull('return_date')->whereNull('lost_at')->lockForUpdate()->findOrFail($loanId);
-            $book = Book::lockForUpdate()->findOrFail($loan->book_id);
+            if ($loan->book_id !== $reference->book_id) throw new \DomainException('The loan changed. Please reload.');
+            $book = Book::withTrashed()->lockForUpdate()->findOrFail($loan->book_id);
             $conditionId = BookCondition::where('status', 'Lost')->value('id');
             if (! $conditionId) {
                 throw new \DomainException('The Lost book condition is not configured.');
@@ -52,7 +58,12 @@ class LostBookService
             throw new \DomainException('Enter a resolution note of up to 500 characters.');
         }
         AuditTrail::transaction('Lost book case resolved', function () use ($studentId, $loanId, $librarian, $note, $conditionId) {
+            $reference = BorrowingTransaction::where('school_id', $studentId)->findOrFail($loanId);
+            $detailId = Book::withTrashed()->whereKey($reference->book_id)->value('book_detail_id');
+            \App\Models\BookDetail::withTrashed()->whereKey($detailId)->lockForUpdate()->firstOrFail();
+            app(ReservationWaitlistService::class)->lockStudents($detailId, [$studentId]);
             Student::lockForUpdate()->findOrFail($studentId);
+            Book::withTrashed()->whereKey($reference->book_id)->lockForUpdate()->firstOrFail();
             $loan = BorrowingTransaction::where('school_id', $studentId)->whereNotNull('lost_at')
                 ->lockForUpdate()->findOrFail($loanId);
             if ($loan->lost_resolved_at && ($conditionId === null || $loan->return_date)) {
@@ -61,7 +72,8 @@ class LostBookService
             $updates = $loan->lost_resolved_at ? [] : ['lost_resolved_at' => now(), 'lost_resolved_by_id' => $librarian->id, 'lost_resolution_note' => trim($note)];
             if ($conditionId !== null) {
                 $condition = BookCondition::whereIn('status', ['New', 'Good', 'Fair', 'Damaged'])->findOrFail($conditionId);
-                $book = Book::lockForUpdate()->findOrFail($loan->book_id);
+                if ($loan->book_id !== $reference->book_id) throw new \DomainException('The loan changed. Please reload.');
+            $book = Book::withTrashed()->lockForUpdate()->findOrFail($loan->book_id);
                 if ($book->status !== 'lost') {
                     throw new \DomainException('The copy is no longer marked lost. Review its record.');
                 }

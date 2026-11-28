@@ -540,11 +540,19 @@ class ExtractMarcData
                     $existingBookDetail = BookDetail::where('isbn', $isbn)->where('catalog_kind', 'book')->first();
                 }
 
-                if ($kind === 'book' && !$existingBookDetail && !empty($title)) {
-                    $existingBookData = BookData::where('book_title', $title)->first();
-                    if ($existingBookData) {
-                        $existingBookDetail = $existingBookData->bookDetails()->where('catalog_kind', 'book')->first();
-                    }
+                if ($kind === 'book' && ! $existingBookDetail && ! $isbn && $title !== '') {
+                    $authorIds = $this->resolveAuthorIds($record);
+                    sort($authorIds);
+                    $existingBookDetail = BookDetail::where('catalog_kind', 'book')
+                        ->where('edition', trim($record['edition'] ?? '') ?: null)
+                        ->whereHas('publisher', fn ($q) => $q->where('name', mb_substr(trim($record['publisher'] ?? '') ?: 'Independent / Unknown', 0, 255)))
+                        ->where('publication_year', $this->parseYearInteger($record['year'] ?? null))
+                        ->whereHas('bookData', fn ($q) => $q->where('book_title', $title))
+                        ->with('bookData.authors')->get()->first(function ($detail) use ($authorIds) {
+                            $ids = $detail->bookData->authors->modelKeys();
+                            sort($ids);
+                            return $ids === $authorIds;
+                        });
                 }
 
                 if ($existingBookDetail) {
@@ -553,6 +561,7 @@ class ExtractMarcData
                         DB::commit();
                         continue;
                     } elseif ($duplicatePolicy === 'update') {
+                        $existingBookDetail = BookDetail::whereKey($existingBookDetail->id)->lockForUpdate()->firstOrFail();
                         // Update existing detail with refreshed catalog metadata
                         $this->updateExistingBookDetail($existingBookDetail, $record, $options);
 

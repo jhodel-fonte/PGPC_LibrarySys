@@ -94,8 +94,7 @@ class BookDetail extends Component
         $book = Book::withTrashed()->find($id);
         if ($book && $book->trashed()) {
             abort_unless(auth()->user()?->can('update', Book::class) || auth()->user()?->can('create', Book::class), 403);
-            BookDetailModel::onlyTrashed()->find($book->book_detail_id)?->restore();
-            $book->restore();
+            app(\App\Services\CatalogCopyService::class)->restore(auth()->user(), [$book->id]);
             $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' was restored successfully.", type: 'success');
             $this->dispatch('book-details-updated');
         }

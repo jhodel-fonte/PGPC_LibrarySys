@@ -2,12 +2,13 @@
 
 namespace Tests\Feature;
 
-// use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 use App\Models\Account;
 
 class ExampleTest extends TestCase
 {
+    use RefreshDatabase;
     /**
      * A basic test example.
      */
@@ -21,7 +22,8 @@ class ExampleTest extends TestCase
     public function test_users_can_login_as_student(): void
     {
         $user = Account::factory()->create();
-        $response = $this->actingAs($user)->get('/dashboard');
+        $user->student()->create(['school_id_number' => 'EXAMPLE-'.$user->id, 'first_name' => 'Test', 'last_name' => 'Student', 'library_status_id' => 1]);
+        $response = $this->actingAs($user)->get(route('student.profile'));
         $response->assertStatus(200);
     }
     

@@ -15,11 +15,12 @@ class AnalyticsDataTest extends TestCase
     {
         parent::setUp();
         foreach (['borrowing_transactions', 'students', 'books', 'book_details', 'book_datas'] as $table) Schema::dropIfExists($table);
+        Schema::create('borrow_types', function (Blueprint $table) { $table->id(); $table->string('name'); });
         Schema::create('students', function (Blueprint $table) { $table->id(); $table->string('first_name'); $table->string('last_name'); $table->string('program')->nullable(); $table->string('gender')->nullable(); $table->softDeletes(); });
         Schema::create('book_datas', function (Blueprint $table) { $table->id(); $table->string('book_title'); $table->softDeletes(); });
         Schema::create('book_details', function (Blueprint $table) { $table->id(); $table->integer('book_data_id'); $table->softDeletes(); });
         Schema::create('books', function (Blueprint $table) { $table->id(); $table->integer('book_detail_id'); $table->softDeletes(); });
-        Schema::create('borrowing_transactions', function (Blueprint $table) { $table->id(); $table->integer('school_id'); $table->integer('book_id'); $table->integer('borrow_type_id')->nullable(); $table->string('program_at_issue')->nullable(); $table->string('year_level_at_issue')->nullable(); $table->dateTime('issued_date'); $table->dateTime('due_date'); $table->dateTime('return_date')->nullable(); });
+        Schema::create('borrowing_transactions', function (Blueprint $table) { $table->id(); $table->integer('school_id'); $table->integer('book_id'); $table->integer('borrow_type_id')->nullable(); $table->string('program_at_issue')->nullable(); $table->string('year_level_at_issue')->nullable(); $table->dateTime('issued_date'); $table->dateTime('due_date'); $table->dateTime('return_date')->nullable(); $table->dateTime('lost_at')->nullable(); });
     }
 
     public function test_real_counts_compare_ranges_and_current_due_status(): void
@@ -55,7 +56,7 @@ class AnalyticsDataTest extends TestCase
         $this->assertSame('A book', $data['topTitles']->first()->label);
         $this->assertSame(2, $data['topTitles']->first()->total);
         $this->assertContains('Not recorded at issue', $data['years']->pluck('label')->all());
-        $html = $analytics->render()->render();
+        $html = $analytics->render()->with(get_object_vars($analytics))->with('errors', new \Illuminate\Support\ViewErrorBag())->render();
         $this->assertStringContainsString('Circulation trend', $html);
         $this->assertStringContainsString('#102B70', $html);
     }
@@ -63,10 +64,10 @@ class AnalyticsDataTest extends TestCase
     public function test_hourly_chart_keeps_all_bars_but_samples_axis_labels(): void
     {
         $labels = array_map(fn ($hour) => sprintf('%02d:00', $hour), range(0, 23));
-        $html = $this->blade('<x-widget.graph.main :series="$series" :labels="$labels" bar grid />', [
+        $html = (string) $this->blade('<x-widget.graph.main :series="$series" :labels="$labels" bar grid />', [
             'series' => [['name' => 'Loans', 'data' => array_fill(0, 24, 0)]],
             'labels' => $labels,
-        ])->render();
+        ]);
 
         $this->assertSame(24, substr_count($html, '<rect'));
         $this->assertSame(6, preg_match_all('/>\s*\d{2}:00\s*<\/text>/', $html));
@@ -76,7 +77,7 @@ class AnalyticsDataTest extends TestCase
     public function test_column_chart_keeps_full_category_labels_and_zero_counts(): void
     {
         $rows = collect([(object) ['label' => 'BSCS - Computer Science', 'total' => 1], (object) ['label' => 'BPA - Public Administration', 'total' => 0]]);
-        $html = $this->blade('<x-analytics.bars title="Loans by program" description="Selected period" :rows="$rows" chart="column" />', ['rows' => $rows])->render();
+        $html = (string) $this->blade('<x-analytics.bars title="Loans by program" description="Selected period" :rows="$rows" chart="column" />', ['rows' => $rows]);
 
         $this->assertStringContainsString('BSCS - Computer Science', $html);
         $this->assertStringContainsString('BPA - Public Administration', $html);

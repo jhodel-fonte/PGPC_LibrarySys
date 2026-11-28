@@ -112,7 +112,14 @@ trait OpenLibraryLookup
         }
     }
 
-    public function lookupIsbn(?string $inputIsbn = null, ?array $prefetched = null): void
+    public function lookupIsbn(?string $inputIsbn = null): void
+    {
+        abort_unless(func_num_args() <= 1, 422);
+        abort_unless(auth()->user()?->can($this instanceof EditBookForm ? 'update' : 'create', \App\Models\Book::class), 403);
+        $this->fillFromIsbn($inputIsbn);
+    }
+
+    protected function fillFromIsbn(?string $inputIsbn, ?array $prefetched = null): void
     {
         $rawIsbn = $inputIsbn ?? $this->isbn;
         $cleanIsbn = preg_replace('/[^0-9X]/i', '', strtoupper(trim((string)$rawIsbn)));
@@ -336,7 +343,7 @@ trait OpenLibraryLookup
                 // Fallback 2: check /works/{work_key}.json
                 if (empty($desc)) {
                     $workKey = $data['works'][0]['key'] ?? ($isbnJson['works'][0]['key'] ?? null);
-                    if ($workKey) {
+                    if (is_string($workKey) && preg_match('#^/works/OL[0-9]+W$#', $workKey)) {
                         try {
                             $workRes = Http::timeout(8)->get("https://openlibrary.org{$workKey}.json");
                             if ($workRes->successful()) {
@@ -376,16 +383,16 @@ trait OpenLibraryLookup
                 $coverUrl = $data['cover']['small'];
             } else {
                 $directCoverUrl = "https://covers.openlibrary.org/b/isbn/{$cleanIsbn}-L.jpg?default=false";
-                $checkCover = Http::timeout(6)->get($directCoverUrl);
+                $checkCover = Http::withoutRedirecting()->timeout(6)->get($directCoverUrl);
                 if ($checkCover->successful() && strlen($checkCover->body()) > 200) {
                     $coverUrl = $directCoverUrl;
                 }
             }
 
             $coverSaved = false;
-            if (!empty($coverUrl)) {
+            if (is_string($coverUrl) && $this->allowedCoverUrl($coverUrl)) {
                 try {
-                    $imgRes = Http::timeout(10)->get($coverUrl);
+                    $imgRes = Http::withoutRedirecting()->timeout(10)->get($coverUrl);
                     if ($imgRes->successful()) {
                         $bytes = $imgRes->body();
                         $info = @getimagesizefromstring($bytes);
@@ -426,6 +433,14 @@ trait OpenLibraryLookup
             $this->isLookingUpIsbn = false;
             $this->dispatch('toast', message: 'Error connecting to Open Library', type: 'error');
         }
+    }
+
+    private function allowedCoverUrl(string $url): bool
+    {
+        $parts = parse_url($url);
+        return is_array($parts) && ($parts['scheme'] ?? '') === 'https'
+            && strtolower($parts['host'] ?? '') === 'covers.openlibrary.org'
+            && ($parts['port'] ?? 443) === 443 && ! isset($parts['user']) && ! isset($parts['pass']);
     }
 
 }

@@ -11,8 +11,8 @@ class FineService
 {
     public function overdueDays($dueDate): int
     {
-        $due = Carbon::parse($dueDate)->startOfDay();
-        $today = now()->startOfDay();
+        $due = Carbon::parse($dueDate)->setTimezone('Asia/Manila')->startOfDay();
+        $today = now('Asia/Manila')->startOfDay();
 
         return $due->lessThan($today) ? (int) $due->diffInDays($today) : 0;
     }
@@ -29,10 +29,10 @@ class FineService
         if (! $loan || (! $loan->return_date && ! $loan->lost_at) || ! $loan->due_date || $fine->fineType?->name !== 'Overdue') {
             throw new \DomainException('Only overdue fines for returned or lost items can be processed here.');
         }
-        $due = $loan->due_date->copy()->startOfDay();
-        $returned = ($loan->lost_at ?? $loan->return_date)->copy()->startOfDay();
-        $paid = Carbon::parse($paymentDate)->startOfDay();
-        if ($paid->greaterThan(now()->startOfDay()) || $paid->lessThan($due)) {
+        $due = $loan->due_date->copy()->setTimezone('Asia/Manila')->startOfDay();
+        $returned = ($loan->lost_at ?? $loan->return_date)->copy()->setTimezone('Asia/Manila')->startOfDay();
+        $paid = Carbon::parse($paymentDate, 'Asia/Manila')->startOfDay();
+        if ($paid->greaterThan(now('Asia/Manila')->startOfDay()) || $paid->lessThan($due)) {
             throw new \DomainException('The payment date must be on or after the due date and not in the future.');
         }
         $returnDays = max(0, (int) $due->diffInDays($returned, false));

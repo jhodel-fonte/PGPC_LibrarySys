@@ -164,7 +164,10 @@ class BookCopyModal extends Component
             }
 
             \Illuminate\Support\Facades\DB::transaction(function () {
+                $detailId = Book::whereKey($this->copyId)->value('book_detail_id');
+                BookDetail::whereKey($detailId)->lockForUpdate()->firstOrFail();
                 $book = Book::lockForUpdate()->findOrFail($this->copyId);
+                abort_unless((int) $book->book_detail_id === (int) $detailId, 422);
                 $book->validateCopyState((int) $this->conditionId, $this->status);
                 $book->update([
                     'book_condition_id' => $this->conditionId,
@@ -193,8 +196,10 @@ class BookCopyModal extends Component
             return;
         }
 
-        (new Book)->validateCopyState((int) $this->conditionId, $this->status);
-        $book = Book::create([
+        $book = \Illuminate\Support\Facades\DB::transaction(function () {
+            BookDetail::whereKey($this->bookDetailId)->lockForUpdate()->firstOrFail();
+            (new Book)->validateCopyState((int) $this->conditionId, $this->status);
+            return Book::create([
             'book_detail_id' => $this->bookDetailId,
             'book_condition_id' => $this->conditionId,
             'accession_number' => trim($this->accessionNumber),
@@ -202,7 +207,8 @@ class BookCopyModal extends Component
             'location' => trim($this->location),
             'status' => strtolower($this->status),
             'date_acquired' => now(),
-        ]);
+            ]);
+        });
 
         $this->addedCount++;
         $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' added successfully.", type: 'success');
@@ -257,8 +263,7 @@ class BookCopyModal extends Component
         $book = Book::withTrashed()->find($id);
         if ($book && $book->trashed()) {
             abort_unless(auth()->user()?->can('update', Book::class) || auth()->user()?->can('create', Book::class), 403);
-            BookDetail::onlyTrashed()->find($book->book_detail_id)?->restore();
-            $book->restore();
+            app(\App\Services\CatalogCopyService::class)->restore(auth()->user(), [$book->id]);
             $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' was restored successfully.", type: 'success');
             $this->dispatch('copy-updated', bookDetailId: $book->book_detail_id, copyId: $book->id);
             $this->dispatch('book-details-updated');

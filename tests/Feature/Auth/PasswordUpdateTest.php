@@ -18,17 +18,17 @@ class PasswordUpdateTest extends TestCase
 
         $this->actingAs($user);
 
-        $component = Volt::test('profile.update-password-form')
+        $component = \Livewire\Livewire::test(\App\Livewire\Components\ChangePassword::class)
             ->set('current_password', 'password')
-            ->set('password', 'new-password')
-            ->set('password_confirmation', 'new-password')
-            ->call('updatePassword');
+            ->set('password', 'New-password123')
+            ->set('password_confirmation', 'New-password123')
+            ->call('save');
 
         $component
             ->assertHasNoErrors()
             ->assertNoRedirect();
 
-        $this->assertTrue(Hash::check('new-password', $user->refresh()->password));
+        $this->assertTrue(Hash::check('New-password123', $user->refresh()->password_hash));
     }
 
     public function test_correct_password_must_be_provided_to_update_password(): void
@@ -37,11 +37,11 @@ class PasswordUpdateTest extends TestCase
 
         $this->actingAs($user);
 
-        $component = Volt::test('profile.update-password-form')
+        $component = \Livewire\Livewire::test(\App\Livewire\Components\ChangePassword::class)
             ->set('current_password', 'wrong-password')
-            ->set('password', 'new-password')
-            ->set('password_confirmation', 'new-password')
-            ->call('updatePassword');
+            ->set('password', 'New-password123')
+            ->set('password_confirmation', 'New-password123')
+            ->call('save');
 
         $component
             ->assertHasErrors(['current_password'])

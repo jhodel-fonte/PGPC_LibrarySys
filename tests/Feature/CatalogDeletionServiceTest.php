@@ -16,11 +16,15 @@ class CatalogDeletionServiceTest extends TestCase
     {
         parent::setUp();
         config(['scout.driver' => 'null']);
+        Schema::create('accounts', fn (Blueprint $t) => $t->id());
+        Schema::create('book_datas', function (Blueprint $t) { $t->id(); $t->string('book_title'); $t->softDeletes(); });
+        (require database_path('migrations/2026_11_01_000002_create_audit_logs_table.php'))->up();
+        (require database_path('migrations/2026_11_01_000003_add_action_context_to_audit_logs.php'))->up();
         Schema::create('book_details', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_data_id')->default(1); $t->string('catalog_kind')->default('book'); $t->timestamps(); $t->softDeletes(); });
         Schema::create('books', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->string('status'); $t->timestamps(); $t->softDeletes(); });
         Schema::create('borrowing_transactions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_id'); $t->dateTime('return_date')->nullable(); });
         Schema::create('book_reservations', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_id'); $t->integer('reservation_status_id'); $t->softDeletes(); });
-        Schema::create('reservation_waitlist', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->string('status'); });
+        Schema::create('reservation_waitlist', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->string('status'); $t->timestamps(); });
         Schema::create('fines', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('borrowing_transaction_id'); });
         DB::table('book_details')->insert(['id' => 1]);
         DB::table('books')->insert([['id' => 1, 'book_detail_id' => 1, 'status' => 'borrowed'], ['id' => 2, 'book_detail_id' => 1, 'status' => 'available']]);

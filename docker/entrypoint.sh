@@ -1,11 +1,7 @@
 #!/bin/sh
 set -e
 
-echo "Clearing stale Laravel caches..."
-php artisan optimize:clear
-
-echo "Optimizing package discovery..."
-php artisan package:discover --ansi
+unset DB_MIGRATION_USERNAME DB_MIGRATION_PASSWORD DB_ADMIN_USERNAME DB_ADMIN_PASSWORD
 
 echo "Preparing Laravel upload and storage directories..."
 mkdir -p \
@@ -39,7 +35,16 @@ chmod 700 /var/lib/nginx/tmp/client_body
 # Verify that www-data can traverse and write to the directory
 su -s /bin/sh www-data -c 'test -w /var/lib/nginx/tmp/client_body'
 
-php artisan storage:link --force
+case "$1" in
+    /usr/bin/supervisord|supervisord)
+        # Only the web container initializes the shared application storage/schema.
+        php artisan optimize:clear
+        php artisan package:discover --ansi
+        php artisan storage:link --force
+        php artisan route:cache
+        php artisan view:cache
+        ;;
+esac
 
 echo "Verifying upload runtime configuration..."
 php -r 'foreach (["upload_max_filesize", "post_max_size", "upload_tmp_dir"] as $key) { echo $key . "=" . (ini_get($key) ?: "(default)") . PHP_EOL; }'
@@ -48,10 +53,5 @@ test -w storage/app/public
 
 echo "Caching Laravel configuration..."
 php artisan config:cache
-php artisan route:cache
-php artisan view:cache
-
-echo "Running database migrations..."
-php artisan migrate --force
 
 exec "$@"

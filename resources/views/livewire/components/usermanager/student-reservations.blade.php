@@ -1,20 +1,20 @@
 @php
-    $reservations = $this->reservations ?? collect();
     $activeReservations = $this->activeReservations ?? collect();
     $pastReservations = $this->pastReservations ?? collect();
 @endphp
 
 <div class="space-y-5 text-base">
 
+    {{ $activeReservations->links() }}
     <!-- Active Reservations Section -->
     <div class="rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-6 lg:p-7 shadow-[0_4px_20px_rgba(16,43,112,0.03)] space-y-5">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
             <div>
                 <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                     <h3 class="text-lg sm:text-xl font-bold text-[#102B70]">Active Reservations</h3>
-                    @if($activeReservations->count() > 0)
+                    @if($this->activeReservationsCount > 0)
                         <span class="text-sm font-semibold text-slate-600">
-                            {{ $activeReservations->count() }} active
+                            {{ $this->activeReservationsCount }} active
                         </span>
                     @endif
                 </div>
@@ -289,4 +289,5 @@
         @endif
     </div>
 
+    {{ $pastReservations->links() }}
 </div>

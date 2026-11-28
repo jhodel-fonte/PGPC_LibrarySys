@@ -31,6 +31,7 @@ class ExportSpreadsheet implements ShouldQueue
 
     public static function allowed(Account $user, string $kind): bool
     {
+        if ($user->isDeactivated()) return false;
         return match ($kind) {
             'catalog' => $user->can('viewAny', Book::class),
             'students' => EmployeeRoleService::canViewStudents($user),
@@ -77,7 +78,7 @@ class ExportSpreadsheet implements ShouldQueue
                 Storage::disk('local')->makeDirectory('exports');
                 (new Xlsx($workbook))->save(Storage::disk('local')->path($path));
             } finally {
-                $workbook->disconnectWorksheets();
+                SpreadsheetExport::release($workbook);
             }
             $updated = $user->notifications()->whereKey($this->notificationId)->update(['read_at' => null, 'data' => json_encode(array_merge($notification->data, ['title' => 'Excel export ready', 'message' => 'Your '.$this->kind.' spreadsheet is ready to download.', 'status' => 'completed']))]);
             if (!$updated) Storage::disk('local')->delete($path);
@@ -90,7 +91,7 @@ class ExportSpreadsheet implements ShouldQueue
     {
         $notification = Account::find($this->userId)?->notifications()->whereKey($this->notificationId)->first();
         if ($notification) {
-            $notification->update(['read_at' => null, 'data' => array_merge($notification->data, ['title' => 'Excel export failed', 'message' => 'The '.$this->kind.' export could not be completed. Please try again.', 'status' => 'failed'])]);
+            $notification->update(['read_at' => null, 'data' => array_merge($notification->data, ['title' => 'Excel export failed', 'message' => $exception instanceof \DomainException ? $exception->getMessage() : 'The '.$this->kind.' export could not be completed. Please try again.', 'status' => 'failed'])]);
         }
         Storage::disk('local')->delete('exports/'.$this->notificationId.'.xlsx');
     }

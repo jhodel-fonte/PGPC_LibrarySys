@@ -18,11 +18,43 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\ConnectionEstablished::class,
+            fn ($event) => \App\Services\DatabaseIdentity::initialize($event->connection));
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\MigrationsStarted::class, function () {
+            if (\Illuminate\Support\Facades\DB::getDriverName() !== 'pgsql') return;
+            $roles = \Illuminate\Support\Facades\DB::selectOne("SELECT count(*) AS total FROM pg_roles WHERE rolname IN ('web_app_user', 'db_admin_user')");
+            if ((int) $roles->total !== 2) {
+                throw new \LogicException('Provision web_app_user with a secure password and db_admin_user with NOLOGIN before migrating. See docs/backend-remediation-rollout.md.');
+            }
+        });
         \App\Services\AuditTrail::register();
-        \Livewire\Livewire::addPersistentMiddleware([\App\Http\Middleware\EnsureStudentSetup::class]);
+        \App\Models\Account::updated(function ($account) {
+            if ($account->wasChanged('password_hash') && config('session.driver') === 'database') {
+                \Illuminate\Support\Facades\DB::connection(config('session.connection'))
+                    ->table(config('session.table', 'sessions'))->where('user_id', $account->id)->delete();
+            }
+        });
+        \Livewire\Livewire::addPersistentMiddleware([
+            \Illuminate\Session\Middleware\AuthenticateSession::class,
+            \App\Http\Middleware\EnsureEmailVerified::class,
+            \App\Http\Middleware\EnsureAccountEnabled::class,
+            \App\Http\Middleware\SetDatabaseIdentity::class,
+            \App\Http\Middleware\RoleMiddleware::class,
+            \App\Http\Middleware\PermissionMiddleware::class,
+            \App\Http\Middleware\EnsureStudentSetup::class,
+            \App\Http\Middleware\EnsureStudentIsVerified::class,
+        ]);
         \App\Models\Book::updated(function (\App\Models\Book $book) {
             if (! $book->trashed() && $book->wasChanged('status') && $book->status === 'available' && $book->book_detail_id) {
-                app(\App\Services\ReservationWaitlistService::class)->allocate($book->book_detail_id);
+                $detailId = $book->book_detail_id;
+                \Illuminate\Support\Facades\DB::afterCommit(function () use ($detailId) {
+                    try {
+                        app(\App\Services\ReservationWaitlistService::class)->allocate($detailId);
+                    } catch (\Throwable $e) {
+                        // The scheduled allocator retries; a committed return must stay successful.
+                        report($e);
+                    }
+                });
             }
         });
 

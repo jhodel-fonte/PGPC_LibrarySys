@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Notifications;
 
-use App\Services\SmsService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -66,6 +65,10 @@ class Alerts extends Notification implements ShouldQueue
             $channels = array_values(array_diff($channels, ['mail']));
         }
 
+        if ($this->sendSms && ($notifiable->student?->contact_num ?? $notifiable->contact_num ?? null)) {
+            $channels[] = \App\Notifications\Channels\SmsChannel::class;
+        }
+
         return $channels;
     }
 
@@ -95,16 +98,6 @@ class Alerts extends Notification implements ShouldQueue
      */
     public function toDatabase(object $notifiable): array
     {
-        // If SMS was requested alongside in-app/mail, dispatch via SmsService
-        if ($this->sendSms) {
-            $phone = $notifiable->student?->contact_num ?? $notifiable->contact_num ?? null;
-            if (!empty($phone)) {
-                $bookSuffix = $this->bookTitle ? " (\"{$this->bookTitle}\")" : "";
-                $smsText = $this->smsMessage ?? ("PGPC Library: {$this->title}{$bookSuffix} - " . strip_tags($this->message));
-                SmsService::queue($phone, $smsText);
-            }
-        }
-
         return [
             'title'       => $this->title,
             'message'     => $this->message,

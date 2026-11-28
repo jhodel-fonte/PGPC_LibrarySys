@@ -131,7 +131,7 @@ class SystemModuleWorkflowTest extends TestCase
             ->set('editCode', 'BAR-WORKFLOW-UPDATED')
             ->set('editLocation', 'Updated Shelf')
             ->set('editConditionId', $this->book->book_condition_id)
-            ->set('editStatus', 'available')
+            ->set('editStatus', 'borrowed')
             ->call('saveCopy')
             ->assertHasNoErrors();
 
@@ -139,7 +139,7 @@ class SystemModuleWorkflowTest extends TestCase
             'id' => $this->book->id,
             'code' => 'BAR-WORKFLOW-UPDATED',
             'location' => 'Updated Shelf',
-            'status' => 'available',
+            'status' => 'borrowed',
         ]);
     }
 
@@ -160,6 +160,7 @@ class SystemModuleWorkflowTest extends TestCase
 
         Livewire::actingAs($this->admin)
             ->test(\App\Livewire\Pages\Dashboard\ConfirmReturn::class)
+            ->set('returnConditions', [$this->transaction->id => BookCondition::where('status', 'Good')->value('id')])
             ->call('confirmReturn')
             ->assertHasNoErrors();
 

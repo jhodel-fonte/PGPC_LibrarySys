@@ -14,6 +14,14 @@ class UserHistory extends Model
     public const RATING_VIEW = 1;
     public const RATING_BORROWED = 2;
 
+    public static function recordBorrowing(int $userId, string $isbn): void
+    {
+        $isbn = strtoupper(str_replace(['-', ' '], '', trim($isbn)));
+        // Legacy catalog metadata must not prevent a valid physical checkout.
+        if (! preg_match('/^(?:[0-9]{13}|[0-9]{9}[0-9X])$/', $isbn)) return;
+        static::upsertHighestRating($userId, $isbn, self::RATING_BORROWED);
+    }
+
     protected $table = 'user_histories';
 
     protected $fillable = [
@@ -44,48 +52,22 @@ class UserHistory extends Model
      */
     public static function upsertHighestRating(int $userId, string $isbn, int $newRating, ?string $encrypterId = null): self
     {
-        $isbn = trim($isbn);
-        $encrypterId = $encrypterId ?? Account::whereKey($userId)->value('ml_user_token');
-
-        $history = static::firstOrNew([
-            'user_id' => $userId,
-            'isbn' => $isbn,
+        $isbn = strtoupper(str_replace(['-', ' '], '', trim($isbn)));
+        if ($isbn === '' || strlen($isbn) > 32 || ! in_array($newRating, [0, 1, 2], true)) throw new \InvalidArgumentException('Invalid book interaction.');
+        $token = $encrypterId ?? Account::whereKey($userId)->value('ml_user_token');
+        $now = now();
+        static::query()->upsert([[
+            'user_id' => $userId, 'isbn' => $isbn, 'encrypter_id' => $token,
+            'rating' => $newRating, 'is_seeded' => false,
+            'last_viewed_at' => $newRating === self::RATING_VIEW ? $now : null,
+            'created_at' => $now, 'updated_at' => $now,
+        ]], ['user_id', 'isbn'], [
+            'rating' => \Illuminate\Support\Facades\DB::raw('CASE WHEN user_histories.is_seeded = true OR user_histories.rating < excluded.rating THEN excluded.rating ELSE user_histories.rating END'),
+            'is_seeded' => false,
+            'encrypter_id' => \Illuminate\Support\Facades\DB::raw("COALESCE(NULLIF(user_histories.encrypter_id, ''), excluded.encrypter_id)"),
+            'last_viewed_at' => \Illuminate\Support\Facades\DB::raw('COALESCE(excluded.last_viewed_at, user_histories.last_viewed_at)'),
+            'updated_at' => $now,
         ]);
-
-        if (! $history->exists) {
-            $history->encrypter_id = $encrypterId;
-            $history->rating = $newRating;
-            if ($newRating === self::RATING_VIEW) {
-                $history->last_viewed_at = now();
-            }
-            $history->save();
-        } else {
-            $needsSave = false;
-
-            if ($newRating === self::RATING_VIEW) {
-                $history->last_viewed_at = now();
-                $needsSave = true;
-            }
-
-            if ($history->is_seeded) {
-                $history->rating = $newRating;
-                $history->is_seeded = false;
-                $needsSave = true;
-            } elseif ($newRating > (int) $history->rating) {
-                $history->rating = $newRating;
-                $needsSave = true;
-            }
-
-            if (empty($history->encrypter_id) && $encrypterId) {
-                $history->encrypter_id = $encrypterId;
-                $needsSave = true;
-            }
-
-            if ($needsSave) {
-                $history->save();
-            }
-        }
-
-        return $history;
+        return static::where('user_id', $userId)->where('isbn', $isbn)->firstOrFail();
     }
 }

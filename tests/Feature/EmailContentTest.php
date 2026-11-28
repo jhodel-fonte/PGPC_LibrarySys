@@ -16,6 +16,7 @@ class EmailContentTest extends TestCase
 {
     public function test_alert_content_and_date_labels_are_rendered(): void
     {
+        config(['auth.passwords.'.config('auth.defaults.passwords', 'users').'.expire' => 60]);
         $account = new Account(['username' => 'reader']);
         $account->setRelation('student', null);
         $alert = new Alerts(title: 'Reservation approved', message: 'Please collect your book.', bookTitle: 'Example book', dueDate: 'Nov 3', details: ['Reservation reference' => 'RES-00001', 'Pickup deadline' => 'Nov 3']);
@@ -36,6 +37,7 @@ class EmailContentTest extends TestCase
 
     public function test_account_and_verification_emails_render_their_details(): void
     {
+        config(['auth.passwords.'.config('auth.defaults.passwords', 'users').'.expire' => 60]);
         $account = new Account(['username' => 'reader', 'email' => 'reader@example.com']);
         $account->setRelation('student', new Student(['first_name' => 'Alex', 'last_name' => 'Reader', 'school_id_number' => 'S123']));
 

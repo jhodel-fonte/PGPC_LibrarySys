@@ -11,9 +11,9 @@
         $schoolId = $librarian?->school_id_number ?? 'Not assigned';
         $contactNum = $librarian?->contact_num ?? 'Not provided';
         $gender = $librarian?->gender ? ucfirst(strtolower($librarian->gender)) : 'Not specified';
-        $issuedCount = $librarian?->issuedTransactions?->count() ?? 0;
-        $receivedCount = $librarian?->receivedTransactions?->count() ?? 0;
-        $paymentsCount = $librarian?->receivedPayments?->count() ?? 0;
+        $issuedCount = $librarian?->issued_transactions_count ?? 0;
+        $receivedCount = $librarian?->received_transactions_count ?? 0;
+        $paymentsCount = $librarian?->received_payments_count ?? 0;
         $permissions = $this->assignedPermissions;
     @endphp
 

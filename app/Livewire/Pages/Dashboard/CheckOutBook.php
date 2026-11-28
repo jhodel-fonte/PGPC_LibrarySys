@@ -82,21 +82,13 @@ class CheckOutBook extends Component
                 ->sum('amount');
             $this->stats['unpaid_fines'] = floatval($unpaidFines);
 
-            // 3. Max active borrow limits check
-            $activeBorrowedCount = BorrowingTransaction::where('school_id', $studentId)
-                ->whereNull('return_date')->whereNull('lost_at')
-                ->count();
-
-            $maxLimit = 3;
-            $currentQueuedCount = count($this->checkoutBooks);
-            $totalAssigned = $activeBorrowedCount + $currentQueuedCount;
-
-            $this->stats['remaining_slots'] = max(0, $maxLimit - $totalAssigned);
-            $this->stats['borrow_limit_reached'] = ($totalAssigned >= $maxLimit);
+            $remaining = app(\App\Services\CirculationService::class)->slotsRemaining((int) $studentId, $this->checkoutBooks);
+            $this->stats['remaining_slots'] = max(0, $remaining);
+            $this->stats['borrow_limit_reached'] = $remaining <= 0;
         } else {
             $this->stats['overdue_count'] = 0;
             $this->stats['unpaid_fines'] = 0.00;
-            $this->stats['remaining_slots'] = 3;
+            $this->stats['remaining_slots'] = (int) \App\Services\LibrarySettings::get('library_config.max_loan_limit');
             $this->stats['borrow_limit_reached'] = false;
         }
     }
@@ -121,13 +113,7 @@ class CheckOutBook extends Component
 
     private function checkoutDueDate(?int $issueDays = null): Carbon
     {
-        $now = now('Asia/Manila');
-        if ($this->loanLocation === 'inside_library') return $now->setTime(19, 0);
-
-        $date = $this->validDueDate() ? $this->dueDate : $now->copy()->addDays($this->maxLoanDays())->toDateString();
-        $due = $now->copy()->setDateFrom(Carbon::parse($date, 'Asia/Manila'));
-        if ($date === $now->toDateString()) $due->endOfDay();
-        return $issueDays === null ? $due : $due->min($now->copy()->addDays(max(1, $issueDays)));
+        return app(\App\Services\CirculationService::class)->dueDate($this->loanLocation, $this->dueDate, $issueDays);
     }
 
     public function updatedDueDate(): void
@@ -456,7 +442,7 @@ class CheckOutBook extends Component
         } elseif ($this->stats['unpaid_fines'] > 0) {
             $this->errorMessage = 'Warning: Student has ₱' . number_format($this->stats['unpaid_fines'], 2) . ' outstanding unpaid fines.';
         } elseif ($this->stats['borrow_limit_reached']) {
-            $this->errorMessage = 'Warning: Student has reached the maximum borrowing capacity (3 books active).';
+            $this->errorMessage = 'Warning: Student has reached the configured maximum borrowing capacity.';
         }
     }
 
@@ -547,14 +533,8 @@ class CheckOutBook extends Component
             }
         }
 
-        // Validation 6: Borrow slots limit capacity check
-        $activeBorrowedCount = BorrowingTransaction::where('school_id', $this->scannedMember['id'])
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->count();
-        $totalQueued = count($this->checkoutBooks);
-        $maxCapacity = (int) \App\Services\LibrarySettings::get('library_config.max_loan_limit');
-        if (($activeBorrowedCount + $totalQueued) >= $maxCapacity) {
-            $this->errorMessage = "Cannot add item: Max borrowing capacity reached (limit is {$maxCapacity} active loans).";
+        if (app(\App\Services\CirculationService::class)->slotsRemaining((int) $this->scannedMember['id'], [...$this->checkoutBooks, $bookItem]) < 0) {
+            $this->errorMessage = 'Cannot add item: The combined loan and reservation limit has been reached.';
             return;
         }
 
@@ -628,211 +608,31 @@ class CheckOutBook extends Component
 
     public function confirmCheckout(?string $selectedDueDate = null)
     {
-        \App\Services\EmployeeRoleService::authorizeBorrow('Unauthorized action. You do not have permission to process item borrowings.');
+        \App\Services\EmployeeRoleService::authorizeBorrow('Unauthorized action.');
         if ($selectedDueDate !== null) $this->dueDate = $selectedDueDate;
-        if (! in_array($this->loanLocation, ['take_home', 'inside_library'], true)) {
-            $this->dispatch('checkout-failed', message: 'Please select a valid loan type.');
+        if (! $this->scannedMember || empty($this->checkoutBooks)) {
+            $this->dispatch('checkout-failed', message: 'Load a student and queue at least one item.');
             return;
-        }
-        if ($this->loanLocation === 'take_home' && ! $this->validDueDate()) {
-            $this->dispatch('checkout-failed', message: 'Choose a due date between today and the configured maximum loan period.');
-            return;
-        }
-        if ($this->loanLocation === 'inside_library' && now('Asia/Manila')->hour >= 19) {
-            $this->dispatch('checkout-failed', message: 'Inside-library loans cannot be issued at or after 7:00 PM.');
-            return;
-        }
-        if (!$this->scannedMember || empty($this->checkoutBooks)) {
-            $this->errorMessage = 'No student loaded or checkout books queued.';
-            return;
-        }
-
-        $studentId = $this->scannedMember['id'];
-
-        // Backend validation safeguard: Check status again
-        $student = Student::with(['libraryStatus', 'account'])->find($studentId);
-        if (!$student) {
-            $this->dispatch('checkout-failed', message: 'Student profile not found in database.');
-            return;
-        }
-
-        $statusName = $student->libraryStatus ? $student->libraryStatus->status : 'Active';
-        if (strtolower($statusName) !== 'active') {
-            $this->dispatch('checkout-failed', message: 'Borrowing transaction blocked: Student profile status is inactive or blocked.');
-            return;
-        }
-
-        // Verify overdue count again
-        $overdueCount = BorrowingTransaction::where('school_id', $studentId)
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->where('due_date', '<', Carbon::now())
-            ->count();
-        if ($overdueCount > 0) {
-            $this->dispatch('checkout-failed', message: 'Borrowing transaction blocked: Student has overdue items.');
-            return;
-        }
-
-        // Verify unpaid fines again
-        $unpaidFines = Fine::where('student_id', $studentId)
-            ->where('fine_status', 'unpaid')
-            ->sum('amount');
-        if ($unpaidFines > 0) {
-            $this->dispatch('checkout-failed', message: 'Borrowing transaction blocked: Student has outstanding unpaid fines of ₱' . number_format($unpaidFines, 2) . '.');
-            return;
-        }
-
-        // Verify each queued copy, allowing a reserved copy only for its linked reservation.
-        $bookIds = collect($this->checkoutBooks)->pluck('book_id')->toArray();
-        foreach ($this->checkoutBooks as $item) {
-            $book = Book::find($item['book_id']);
-            $isReservationCopy = !empty($item['reservation_id']) && $book?->status === 'reserved';
-            if (!$book || ($book->status !== 'available' && !$isReservationCopy)) {
-                $this->dispatch('checkout-failed', message: 'Checkout failed: A queued book copy is no longer available.');
-                return;
-            }
         }
         try {
-            $borrowedItems = [];
-            \App\Services\AuditTrail::transaction('Books checked out', function () use ($studentId, $bookIds, &$borrowedItems) {
-                $checkoutStudent = Student::lockForUpdate()->findOrFail($studentId);
-                $activeLoans = BorrowingTransaction::where('school_id', $studentId)
-                    ->whereNull('return_date')->whereNull('lost_at')->count();
-                if ($activeLoans + count($this->checkoutBooks) > (int) \App\Services\LibrarySettings::get('library_config.max_loan_limit')) {
-                    throw new \DomainException('The student has reached the active loan limit.');
-                }
-                if (BorrowingTransaction::where('school_id', $studentId)->whereNotNull('lost_at')->whereNull('lost_resolved_at')->exists()) {
-                    throw new \DomainException('Borrowing is blocked until the lost book case is resolved.');
-                }
-                $now = Carbon::now();
-                $insideLibrary = $this->loanLocation === 'inside_library';
-                $borrowType = \App\Models\BorrowType::firstOrCreate(['name' => $insideLibrary ? 'Room Use Only' : 'Regular Check-out']);
-                $librarianId = auth()->user() && auth()->user()->librarian ? auth()->user()->librarian->id : 1;
-
-                foreach ($this->checkoutBooks as $item) {
-                    $bookId = $item['book_id'];
-                    $book = Book::lockForUpdate()->findOrFail($bookId);
-                    if (in_array($book->book_condition_id, [4, 5])) {
-                        throw new \DomainException('A queued book copy is damaged or lost.');
-                    }
-                    $reservationId = $item['reservation_id'] ?? null;
-                    $issue = $book->bookDetail?->periodicalIssue;
-                    if ($issue && ! $issue->borrowable && ! $insideLibrary) {
-                        throw new \DomainException('This issue is for library use only. Select inside-library use.');
-                    }
-                    $dueDate = $this->checkoutDueDate($issue?->loan_days)->setTimezone(config('app.timezone'));
-
-                    if ($reservationId) {
-                        $reservation = BookReservation::lockForUpdate()->findOrFail($reservationId);
-                        $isValidReservation = $reservation->student_id === $studentId
-                            && $reservation->book_id === $bookId
-                            && (int) $reservation->reservation_status_id === 2
-                            && (!$reservation->due_date || !$reservation->due_date->isPast());
-
-                        if (!$isValidReservation || $book->status !== 'reserved') {
-                            throw new \RuntimeException('The linked reservation is no longer available for checkout.');
-                        }
-                    } elseif ($book->status !== 'available') {
-                        throw new \RuntimeException('A queued book copy is no longer available.');
-                    }
-
-                    $exists = BorrowingTransaction::where('book_id', $bookId)
-                        ->whereNull('return_date')->whereNull('lost_at')
-                        ->exists();
-
-                    if ($exists) {
-                        throw new \DomainException('A queued copy already has an active loan. Check the copy’s loan record before trying again.');
-                    }
-
-                    $transaction = BorrowingTransaction::create([
-                        'book_id' => $bookId,
-                        'school_id' => $studentId,
-                        'program_at_issue' => $checkoutStudent->program,
-                        'year_level_at_issue' => $checkoutStudent->year_level,
-                        'issued_by_id' => $librarianId,
-                        'book_reservation_id' => $reservationId,
-                        'borrow_type_id' => $borrowType->id,
-                        'issued_condition_id' => $book->book_condition_id,
-                        'issued_date' => $now,
-                        'due_date' => $dueDate,
-                        'return_date' => null,
-                    ]);
-                    $isbn = trim((string) $book->bookDetail?->isbn);
-                    if (! $insideLibrary && $isbn !== '') {
-                        UserHistory::upsertHighestRating(
-                            (int) $checkoutStudent->account_id,
-                            $isbn,
-                            UserHistory::RATING_BORROWED
-                        );
-                    }
-                    $borrowedItems[] = [
-                        'title' => $item['title'] ?? $item['book'] ?? 'Borrowed book',
-                        'was_reserved' => (bool) $reservationId,
-                        'due_date' => $dueDate->copy()->setTimezone('Asia/Manila')->format($insideLibrary ? 'M d, Y h:i A' : 'M d, Y'),
-                        'details' => [
-                            'Loan reference' => 'LOAN-' . str_pad((string) $transaction->id, 6, '0', STR_PAD_LEFT),
-                            'Accession number' => $item['accession'] ?? null,
-                            'Call number' => $item['call_number'] ?? null,
-                            'ISBN' => $item['isbn'] ?? null,
-                            'Author' => $item['author'] ?? null,
-                            'Borrowed on' => $now->copy()->setTimezone('Asia/Manila')->format('M d, Y'),
-                            'Loan type' => $borrowType->name,
-                            'Due date' => $dueDate->copy()->setTimezone('Asia/Manila')->format($insideLibrary ? 'M d, Y h:i A' : 'M d, Y'),
-                            'Reservation status' => $reservationId ? 'Fulfilled (book borrowed)' : null,
-                        ],
-                    ];
-
-                    if ($reservationId) {
-                        BookReservation::findOrFail($reservationId)->update([
-                            'reservation_status_id' => 3,
-                            'fulfilled_date' => $now,
-                        ]);
-                    }
-
-                    $book->update(['status' => 'borrowed']);
-                }
-            });
+            app(\App\Services\CirculationService::class)->checkout(auth()->user(), (int) $this->scannedMember['id'], $this->checkoutBooks, $this->loanLocation, $this->dueDate);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->dispatch('checkout-failed', message: $e->validator->errors()->first());
+            return;
         } catch (\DomainException $e) {
             $this->dispatch('checkout-failed', message: $e->getMessage());
             return;
         } catch (\Throwable $e) {
-            Log::error('Check-Out Transaction Failed: ' . $e->getMessage());
-            $this->dispatch('checkout-failed', message: 'A database error occurred during checkout processing. Please try again.');
+            report($e);
+            $this->dispatch('checkout-failed', message: 'Checkout could not be completed. Please try again.');
             return;
         }
-
-        if ($account = $student->account) {
-            foreach ($borrowedItems as $item) {
-                try {
-                    $account->notify((new Alerts(
-                        title: 'Book borrowed',
-                        message: $item['was_reserved'] ? 'Your reserved book has been borrowed and the reservation is fulfilled. Please return it by ' . $item['due_date'] . '.' : 'Your book has been checked out. Please return it by ' . $item['due_date'] . '.',
-                        type: 'success',
-                        actionUrl: \App\Support\EmailUrl::route('student.borrow'),
-                        actionText: 'View loans',
-                        bookTitle: $item['title'],
-                        dueDate: $item['due_date'],
-                        channels: ['database', 'mail'],
-                        sendSms: true,
-                        smsMessage: 'PGPC Library: ' . ($item['was_reserved'] ? 'Your reservation is fulfilled; ' : '') . $item['title'] . ' was borrowed. Return by ' . $item['due_date'] . '.',
-                        details: $item['details'],
-                    ))->onConnection('database')->afterCommit());
-                } catch (\Throwable $e) {
-                    Log::warning('Could not queue checkout notification: ' . $e->getMessage());
-                }
-            }
-        }
-
-        // Clear workstation queue state
         $this->checkoutBooks = [];
         $this->lastScannedBook = null;
         $this->scannedMember = null;
         $this->updateStats();
-
         session()->flash('success_message', 'Items successfully borrowed!');
-
-        // Dispatch checkout-completed event to show the frontend countdown success modal
-        $prefix = \App\Services\EmployeeRoleService::getRoutePrefix();
-        $this->dispatch('checkout-completed', redirectUrl: route($prefix . 'circulation-desk.index'));
+        $this->dispatch('checkout-completed', redirectUrl: route(\App\Services\EmployeeRoleService::getRoutePrefix().'circulation-desk.index'));
     }
 
     public function render()

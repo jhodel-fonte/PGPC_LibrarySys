@@ -82,20 +82,7 @@ class Student extends Model
 
     public function getVerificationDocumentUrlAttribute(): ?string
     {
-        $path = $this->verification_document_path;
-        if (empty($path)) {
-            return null;
-        }
-
-        if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
-            return $path;
-        }
-
-        if (str_starts_with($path, '/storage/') || str_starts_with($path, 'storage/')) {
-            return asset(ltrim($path, '/'));
-        }
-
-        return asset('storage/' . ltrim($path, '/'));
+        return $this->verification_document_path ? route('verification.document', $this->id) : null;
     }
 
     public function getVerificationDocumentTypeLabelAttribute(): string

@@ -86,7 +86,7 @@ class CheckInTest extends TestCase
         $response->assertStatus(200)
             ->assertSee('Borrowed Items on Account')
             ->assertSee('Return Summary')
-            ->assertSee('No Student Profile');
+            ->assertSee('No student selected');
     }
 
     public function test_active_loan_link_loads_its_student(): void

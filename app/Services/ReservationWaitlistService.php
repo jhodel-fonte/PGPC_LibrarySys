@@ -13,7 +13,7 @@ class ReservationWaitlistService
 {
     public function handleLostReservations(Book $lostBook): array
     {
-        $detail = BookDetail::lockForUpdate()->findOrFail($lostBook->book_detail_id);
+        $detail = BookDetail::withTrashed()->lockForUpdate()->findOrFail($lostBook->book_detail_id);
         $reservations = BookReservation::with('student')->where('book_id', $lostBook->id)
             ->whereIn('reservation_status_id', [1, 2])->orderBy('reservation_date')->orderBy('id')->lockForUpdate()->get();
         $reservations = $reservations->sortBy(function ($reservation) use ($detail) {
@@ -83,7 +83,7 @@ class ReservationWaitlistService
 
     public function suspendUnavailable(int $detailId): void
     {
-        $detail = BookDetail::lockForUpdate()->findOrFail($detailId);
+        $detail = BookDetail::withTrashed()->lockForUpdate()->findOrFail($detailId);
         if ($detail->books()->whereIn('status', ['available', 'borrowed', 'reserved'])->exists()) {
             return;
         }
@@ -97,7 +97,7 @@ class ReservationWaitlistService
     public function reopen(int $detailId): void
     {
         AuditTrail::transaction('Waitlist reopened', function () use ($detailId) {
-            $detail = BookDetail::lockForUpdate()->findOrFail($detailId);
+            $detail = BookDetail::withTrashed()->lockForUpdate()->findOrFail($detailId);
             if (! $detail->books()->whereIn('status', ['available', 'borrowed', 'reserved'])->exists()) {
                 throw new \DomainException('There are no available, borrowed, or reserved copies to wait for.');
             }
@@ -133,12 +133,21 @@ class ReservationWaitlistService
                     ->orWhereHas('book', fn ($book) => $book->whereHas('bookDetail.bookData', fn ($data) => $data->onlyTrashed()));
             })->get();
         foreach ($orphanedReservations as $reservation) {
-            $reservation->update([
-                'reservation_status_id' => 4,
-                'cancelled_date' => now(),
-                'comment' => trim(($reservation->comment ?? '') . ' [Auto-cancelled: Catalog item deleted]'),
-            ]);
-            app(ReservationNotificationService::class)->statusChanged($reservation);
+            $cancelled = AuditTrail::transaction('Unavailable reservation cancelled', function () use ($reservation) {
+                $reference = BookReservation::find($reservation->id);
+                if (! $reference) return null;
+                $detailId = Book::withTrashed()->whereKey($reference->book_id)->value('book_detail_id');
+                BookDetail::withTrashed()->whereKey($detailId)->lockForUpdate()->first();
+                \App\Models\Student::withTrashed()->whereKey($reference->student_id)->lockForUpdate()->first();
+                Book::withTrashed()->whereKey($reference->book_id)->lockForUpdate()->first();
+                $current = BookReservation::lockForUpdate()->find($reference->id);
+                if (! $current || ! in_array((int) $current->reservation_status_id, [1, 2], true)) return null;
+                if ($current->book?->bookDetail?->bookData) return null;
+                $current->update(['reservation_status_id' => 4, 'cancelled_date' => now(),
+                    'comment' => trim(($current->comment ?? '') . ' [Auto-cancelled: Catalog item deleted]')]);
+                return $current;
+            });
+            if ($cancelled) app(ReservationNotificationService::class)->statusChanged($cancelled);
         }
 
         ReservationWaitlist::where('status', 'waiting')
@@ -153,6 +162,12 @@ class ReservationWaitlistService
             ->orderBy('id')->chunkById(100, function ($reservations) {
                 foreach ($reservations as $reservation) {
                     $expired = \App\Services\AuditTrail::transaction('Reservation expired', function () use ($reservation) {
+                        $reference = BookReservation::find($reservation->id);
+                        if (! $reference) return null;
+                        $detailId = Book::withTrashed()->whereKey($reference->book_id)->value('book_detail_id');
+                        BookDetail::withTrashed()->whereKey($detailId)->lockForUpdate()->first();
+                        \App\Models\Student::withTrashed()->whereKey($reference->student_id)->lockForUpdate()->first();
+                        Book::withTrashed()->whereKey($reference->book_id)->lockForUpdate()->first();
                         $reservation = BookReservation::lockForUpdate()->find($reservation->id);
                         if (! $reservation || ! in_array((int) $reservation->reservation_status_id, [1, 2], true) || ! $reservation->due_date || ! $reservation->due_date->isPast()) {
                             return null;
@@ -177,24 +192,24 @@ class ReservationWaitlistService
         \App\Services\AuditTrail::transaction('Reservation waitlist updated', function () use ($detailId, $account) {
             $detail = BookDetail::whereHas('bookData')->lockForUpdate()->findOrFail($detailId);
             if ($detail->periodicalIssue && ! $detail->periodicalIssue->borrowable) {
-                throw new \RuntimeException('This issue is for library use only.');
+                throw new \DomainException('This issue is for library use only.');
             }
             $student = $account->student;
             if (! $student || ! $account->isApprovedStudent() || $account->reservations_blocked) {
-                throw new \RuntimeException('An approved student account is required to join the waitlist.');
+                throw new \DomainException('An approved student account is required to join the waitlist.');
             }
             if (ReservationWaitlist::where('book_detail_id', $detail->id)->where('account_id', $account->id)->whereIn('status', ['waiting', 'lost_unavailable'])->exists()) {
-                throw new \RuntimeException('You are already on the waitlist for this book.');
+                throw new \DomainException('You are already on the waitlist for this book.');
             }
             if (ReservationWaitlist::where('book_detail_id', $detail->id)->where('status', 'lost_unavailable')->exists()) {
-                throw new \RuntimeException('This waitlist is paused. Please contact the library.');
+                throw new \DomainException('This waitlist is paused. Please contact the library.');
             }
             if (BookReservation::where('account_id', $account->id)->whereIn('reservation_status_id', [1, 2])
                 ->whereHas('book', fn ($query) => $query->where('book_detail_id', $detail->id))->exists()) {
-                throw new \RuntimeException('You already have an active reservation for this book.');
+                throw new \DomainException('You already have an active reservation for this book.');
             }
             if (! $detail->books()->whereIn('status', ['borrowed', 'reserved'])->exists()) {
-                throw new \RuntimeException('There are no borrowed or reserved copies to wait for.');
+                throw new \DomainException('There are no borrowed or reserved copies to wait for.');
             }
             ReservationWaitlist::create(['book_detail_id' => $detail->id, 'account_id' => $account->id, 'student_id' => $student->id]);
             $this->allocateLocked($detail);
@@ -213,27 +228,63 @@ class ReservationWaitlistService
 
     public function hasEligibleWaiter(int $detailId): bool
     {
-        return ReservationWaitlist::where('book_detail_id', $detailId)->whereIn('status', ['waiting', 'lost_unavailable'])->orderBy('id')->get()
-            ->contains(function ($entry) {
-                $account = Account::find($entry->account_id);
-                return $account && $account->student && $account->isApprovedStudent() && ! $account->reservations_blocked
-                    && BookReservation::where('student_id', $entry->student_id)->whereIn('reservation_status_id', [1, 2])->count() < 3
-                    && ReservationSettings::hasCapacity($entry->student_id);
-            });
+        $ids = ReservationWaitlist::where('book_detail_id', $detailId)->whereIn('status', ['waiting', 'lost_unavailable'])->pluck('student_id')->all();
+        return $this->eligibleStudentIds($ids) !== [];
+    }
+
+    private function eligibleStudentIds(array $ids): array
+    {
+        return DatabaseIdentity::system(fn () => $this->eligibleStudents($ids));
+    }
+
+    private function eligibleStudents(array $ids): array
+    {
+        if (! $ids) return [];
+        $limit = (int) LibrarySettings::get('library_config.max_loan_limit');
+        return \App\Models\Student::whereIn('id', $ids)
+            ->whereHas('account', fn ($q) => $q->where('status_id', 1)->where('reservations_blocked', false))
+            ->withCount([
+                'reservations as holds' => fn ($q) => $q->whereIn('reservation_status_id', [1, 2]),
+                'borrowingTransactions as loans' => fn ($q) => $q->whereNull('return_date')->whereNull('lost_at'),
+                'borrowingTransactions as overdue' => fn ($q) => $q->whereNull('return_date')->whereNull('lost_at')->where('due_date', '<', now()),
+            ])->get()->filter(fn ($student) => $student->holds < 3 && $student->overdue === 0 && $student->holds + $student->loans < $limit)->modelKeys();
+    }
+
+    public function lockStudents(int $detailId, array $extra = []): void
+    {
+        $ids = ReservationWaitlist::where('book_detail_id', $detailId)->whereIn('status', ['waiting', 'lost_unavailable'])->pluck('student_id')
+            ->merge(BookReservation::whereIn('reservation_status_id', [1, 2])->whereHas('book', fn ($q) => $q->where('book_detail_id', $detailId))->pluck('student_id'))
+            ->merge($extra)->filter()->unique()->sort()->values();
+        \App\Models\Student::withTrashed()->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
     }
 
     public function allocateLocked(BookDetail $detail, ?\Carbon\CarbonInterface $before = null, ?int $exceptId = null): void
     {
+        DatabaseIdentity::system(fn () => $this->allocateWithIdentity($detail, $before, $exceptId));
+    }
+
+    private function allocateWithIdentity(BookDetail $detail, ?\Carbon\CarbonInterface $before, ?int $exceptId): void
+    {
+        $this->lockStudents($detail->id);
         $entries = ReservationWaitlist::where('book_detail_id', $detail->id)->where('status', 'waiting')
             ->when($before, fn ($query) => $query->where(fn ($q) => $q->whereNull('created_at')->orWhere('created_at', '<=', $before)))
             ->when($exceptId, fn ($query) => $query->where('id', '!=', $exceptId))
             ->orderByRaw('CASE WHEN created_at IS NULL THEN 0 ELSE 1 END')->orderBy('created_at')->orderBy('id')->lockForUpdate()->get();
+        $eligible = array_flip($this->eligibleStudentIds($entries->pluck('student_id')->all()));
+        $accounts = Account::with('student')->whereIn('id', $entries->pluck('account_id'))->get()->keyBy('id');
+        $deadline = ReservationSettings::deadline(ReservationSettings::maxPickupDays());
         foreach ($entries as $entry) {
+            $candidate = $accounts->get($entry->account_id);
+            if (! $candidate || ! $candidate->student || (int) $candidate->status_id !== 1) {
+                $entry->update(['status' => 'ineligible']);
+                continue;
+            }
+            if (! isset($eligible[$entry->student_id])) continue;
             $book = Book::where('book_detail_id', $detail->id)->where('status', 'available')->orderBy('id')->lockForUpdate()->first();
             if (! $book) {
                 return;
             }
-            $account = Account::find($entry->account_id);
+            $account = $accounts->get($entry->account_id);
             if (! $account || ! $account->student || ! $account->isApprovedStudent()) {
                 $entry->update(['status' => 'ineligible']);
                 continue;
@@ -245,16 +296,13 @@ class ReservationWaitlistService
                 $entry->update(['status' => 'ineligible']);
                 continue;
             }
-            if (BookReservation::where('student_id', $entry->student_id)->whereIn('reservation_status_id', [1, 2])->count() >= 3) {
-                continue;
-            }
             if (! ReservationSettings::hasCapacity($entry->student_id)) {
                 continue;
             }
             $reservation = BookReservation::create([
                 'book_id' => $book->id, 'student_id' => $entry->student_id, 'account_id' => $account->id,
                 'reservation_status_id' => 1, 'reservation_date' => now(),
-                'due_date' => ReservationSettings::deadline(ReservationSettings::maxPickupDays()), 'comment' => 'Automatically reserved from the waitlist',
+                'due_date' => $deadline, 'comment' => 'Automatically reserved from the waitlist',
             ]);
             $book->update(['status' => 'reserved']);
             $entry->update(['status' => 'allocated', 'book_reservation_id' => $reservation->id]);

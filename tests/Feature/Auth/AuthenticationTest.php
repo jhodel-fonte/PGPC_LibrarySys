@@ -13,18 +13,18 @@ class AuthenticationTest extends TestCase
 
     public function test_login_screen_can_be_rendered(): void
     {
-        $response = $this->get('/login');
+        $response = $this->get(route('login'));
 
         $response
             ->assertOk()
-            ->assertSeeVolt('pages.auth.login');
+            ->assertSeeLivewire(\App\Livewire\Pages\Auth\StudentLogin::class);
     }
 
     public function test_users_can_authenticate_using_the_login_screen(): void
     {
         $user = Account::factory()->create();
 
-        $component = Volt::test('pages.auth.login')
+        $component = \Livewire\Livewire::test(\App\Livewire\Pages\Auth\StudentLogin::class)->set('form.turnstileToken', 'testing-token')
             ->set('form.email', $user->email)
             ->set('form.password', 'password');
 
@@ -32,7 +32,7 @@ class AuthenticationTest extends TestCase
 
         $component
             ->assertHasNoErrors()
-            ->assertRedirect(route('dashboard', absolute: false));
+            ->assertRedirect(route('student.dashboard'));
 
         $this->assertAuthenticated();
     }
@@ -41,7 +41,7 @@ class AuthenticationTest extends TestCase
     {
         $user = Account::factory()->create();
 
-        $component = Volt::test('pages.auth.login')
+        $component = \Livewire\Livewire::test(\App\Livewire\Pages\Auth\StudentLogin::class)->set('form.turnstileToken', 'testing-token')
             ->set('form.email', $user->email)
             ->set('form.password', 'wrong-password');
 
@@ -58,13 +58,14 @@ class AuthenticationTest extends TestCase
     {
         $user = Account::factory()->create();
 
+        $user->student()->create(['school_id_number' => 'AUTH-'.$user->id, 'first_name' => 'Test', 'last_name' => 'Student', 'library_status_id' => 1]);
         $this->actingAs($user);
 
-        $response = $this->get('/dashboard');
+        $response = $this->get(route('student.profile'));
 
         $response
             ->assertOk()
-            ->assertSeeVolt('layout.navigation');
+            ->assertSeeLivewire(\App\Livewire\Pages\Dashboard\StudentDetail::class);
     }
 
     public function test_users_can_logout(): void
@@ -73,13 +74,7 @@ class AuthenticationTest extends TestCase
 
         $this->actingAs($user);
 
-        $component = Volt::test('layout.navigation');
-
-        $component->call('logout');
-
-        $component
-            ->assertHasNoErrors()
-            ->assertRedirect('/');
+        $this->post(route('logout'))->assertRedirect(route('login'));
 
         $this->assertGuest();
     }

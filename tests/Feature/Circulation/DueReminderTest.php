@@ -35,7 +35,7 @@ class DueReminderTest extends TestCase
         Schema::create('borrowing_transactions', function (Blueprint $table) {
             $table->id(); $table->unsignedBigInteger('book_id'); $table->unsignedBigInteger('school_id');
             $table->unsignedBigInteger('borrow_type_id')->nullable();
-            $table->dateTime('due_date'); $table->dateTime('return_date')->nullable();
+            $table->dateTime('due_date'); $table->dateTime('return_date')->nullable(); $table->dateTime('lost_at')->nullable();
             $table->dateTime('due_reminder_for')->nullable(); $table->timestamps();
         });
         DB::table('accounts')->insert(['id' => 1, 'email' => 'student@example.com']);
@@ -62,7 +62,7 @@ class DueReminderTest extends TestCase
         $account = Account::findOrFail(1);
         Notification::assertSentToTimes($account, Alerts::class, 1);
         Notification::assertSentTo($account, Alerts::class, fn (Alerts $alert) =>
-            $alert->bookTitle === 'Test Book' && $alert->sendSms && $alert->via($account) === ['database', 'mail']
+            $alert->bookTitle === 'Test Book' && $alert->sendSms && $alert->via($account) === ['database', 'mail', \App\Notifications\Channels\SmsChannel::class]
         );
 
         DB::table('borrowing_transactions')->where('id', 1)->update(['due_date' => now()->addDay()]);
@@ -70,15 +70,20 @@ class DueReminderTest extends TestCase
         Notification::assertSentToTimes($account, Alerts::class, 2);
     }
 
-    public function test_database_alert_queues_sms_with_book_and_due_date(): void
+    public function test_serializing_an_alert_has_no_sms_side_effects_and_channel_sends_its_content(): void
     {
         Queue::fake();
         $alert = new Alerts(title: 'Book return reminder', message: 'Please return your book by Nov 01, 2026.', bookTitle: 'Test Book', sendSms: true);
-        $data = $alert->toDatabase(Account::findOrFail(1));
-        $this->assertSame('Test Book', $data['book_title']);
-        Queue::assertPushed(SendSmsJob::class, fn (SendSmsJob $job) =>
-            $job->phoneNumber === '09171234567' && str_contains($job->message, 'Test Book') && str_contains($job->message, 'Nov 01, 2026')
-        );
+        $account = Account::findOrFail(1);
+        $this->assertSame('Test Book', $alert->toDatabase($account)['book_title']);
+        $alert->toArray($account);
+        Queue::assertNothingPushed();
+        $sms = \Mockery::mock(\App\Services\SmsService::class);
+        $sms->shouldReceive('send')->once()->withArgs(fn ($phone, $message) =>
+            $phone === '09171234567' && str_contains($message, 'Test Book') && str_contains($message, 'Nov 01, 2026'))
+            ->andReturn(['success' => true]);
+        $this->app->instance(\App\Services\SmsService::class, $sms);
+        (new \App\Notifications\Channels\SmsChannel())->send($account, $alert);
     }
 
     public function test_inside_library_reminder_is_sent_once_at_five_pm_manila(): void

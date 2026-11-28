@@ -54,11 +54,11 @@ class LoginTest extends TestCase
 
     public function test_student_login_page_renders_successfully(): void
     {
-        $response = $this->get('/login');
+        $response = $this->get(route('login'));
 
         $response->assertOk()
             ->assertSeeLivewire(StudentLogin::class)
-            ->assertSee('Welcome back');
+            ->assertSee('Student');
     }
 
     public function test_employee_login_page_renders_successfully(): void
@@ -85,12 +85,12 @@ class LoginTest extends TestCase
         ]);
 
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'student@test.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'student@test.com')
             ->set('form.password', 'Student12345')
             ->call('login');
 
         $component->assertHasNoErrors()
-            ->assertRedirect('/');
+            ->assertRedirect(route('student.dashboard'));
 
         $this->assertAuthenticatedAs($studentAccount);
     }
@@ -106,12 +106,12 @@ class LoginTest extends TestCase
         ]);
 
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'john_student')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'john_student')
             ->set('form.password', 'Student12345')
             ->call('login');
 
         $component->assertHasNoErrors()
-            ->assertRedirect('/');
+            ->assertRedirect(route('student.dashboard'));
 
         $this->assertAuthenticatedAs($studentAccount);
     }
@@ -135,12 +135,12 @@ class LoginTest extends TestCase
         ]);
 
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'STU-2026-001')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'STU-2026-001')
             ->set('form.password', 'Student12345')
             ->call('login');
 
         $component->assertHasNoErrors()
-            ->assertRedirect('/');
+            ->assertRedirect(route('student.dashboard'));
 
         $this->assertAuthenticatedAs($studentAccount);
     }
@@ -156,7 +156,7 @@ class LoginTest extends TestCase
         ]);
 
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'student@test.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'student@test.com')
             ->set('form.password', 'WrongPassword')
             ->call('login');
 
@@ -169,7 +169,7 @@ class LoginTest extends TestCase
     public function test_student_login_fails_with_non_existent_account(): void
     {
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'unknown@test.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'unknown@test.com')
             ->set('form.password', 'AnyPassword123')
             ->call('login');
 
@@ -184,13 +184,13 @@ class LoginTest extends TestCase
         Account::factory()->create([
             'role_id' => $this->adminRole->id,
             'status_id' => $this->activeStatus->id,
-            'email' => 'admin@admin.com',
+            'email' => 'audit-admin@example.test',
             'username' => 'admin_user',
             'password_hash' => Hash::make('Admin12345'),
         ]);
 
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'admin@admin.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'audit-admin@example.test')
             ->set('form.password', 'Admin12345')
             ->call('login');
 
@@ -209,13 +209,13 @@ class LoginTest extends TestCase
         $adminAccount = Account::factory()->create([
             'role_id' => $this->adminRole->id,
             'status_id' => $this->activeStatus->id,
-            'email' => 'admin@admin.com',
+            'email' => 'audit-admin@example.test',
             'username' => 'admin_account',
             'password_hash' => Hash::make('Admin12345'),
         ]);
 
         $component = Volt::test('pages.auth.employee-login')
-            ->set('form.email', 'admin@admin.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'audit-admin@example.test')
             ->set('form.password', 'Admin12345')
             ->call('login');
 
@@ -236,12 +236,12 @@ class LoginTest extends TestCase
         ]);
 
         $component = Volt::test('pages.auth.employee-login')
-            ->set('form.email', 'head_lib')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'head_lib')
             ->set('form.password', 'HeadLib12345')
             ->call('login');
 
         $component->assertHasNoErrors()
-            ->assertRedirect(route('admin.dashboard'));
+            ->assertRedirect(route('librarian.dashboard'));
 
         $this->assertAuthenticatedAs($headLibrarianAccount);
     }
@@ -264,12 +264,12 @@ class LoginTest extends TestCase
         ]);
 
         $component = Volt::test('pages.auth.employee-login')
-            ->set('form.email', 'EMP-LIB-001')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'EMP-LIB-001')
             ->set('form.password', 'Lib12345')
             ->call('login');
 
         $component->assertHasNoErrors()
-            ->assertRedirect(route('admin.dashboard'));
+            ->assertRedirect(route('librarian.dashboard'));
 
         $this->assertAuthenticatedAs($librarianAccount);
     }
@@ -285,7 +285,7 @@ class LoginTest extends TestCase
         ]);
 
         $component = Volt::test('pages.auth.employee-login')
-            ->set('form.email', 'student@test.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'student@test.com')
             ->set('form.password', 'Student12345')
             ->call('login');
 
@@ -310,12 +310,11 @@ class LoginTest extends TestCase
         ]);
 
         $component = Volt::test('pages.auth.employee-login')
-            ->set('form.email', 'inactive_admin@admin.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'inactive_admin@admin.com')
             ->set('form.password', 'Admin12345')
             ->call('login');
 
-        $component->assertHasErrors(['form.email'])
-            ->assertDispatched('login-failed');
+        $component->assertRedirect(route('account.deactivated'));
 
         $this->assertGuest();
     }
@@ -331,12 +330,11 @@ class LoginTest extends TestCase
         ]);
 
         $component = Livewire::test(StudentLogin::class)
-            ->set('form.email', 'suspended_student@test.com')
+            ->set('form.turnstileToken', 'testing-token')->set('form.email', 'suspended_student@test.com')
             ->set('form.password', 'Student12345')
             ->call('login');
 
-        $component->assertHasErrors(['form.email'])
-            ->assertDispatched('login-failed');
+        $component->assertRedirect(route('account.deactivated'));
 
         $this->assertGuest();
     }
@@ -367,8 +365,8 @@ class LoginTest extends TestCase
 
         $this->actingAs($student);
 
-        $response = $this->get('/login');
-        $response->assertRedirect('/');
+        $response = $this->get(route('login'));
+        $response->assertRedirect(route('student.dashboard'));
     }
 
     public function test_employee_logout_redirects_to_employee_login(): void

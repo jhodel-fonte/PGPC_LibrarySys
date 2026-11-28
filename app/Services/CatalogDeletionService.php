@@ -35,13 +35,15 @@ class CatalogDeletionService
         $ids = $this->expandPeriodicalTitles($type, $ids);
         $cancelledReservations = \App\Services\AuditTrail::transaction('Catalog entries deleted', function () use ($type, $ids, $confirmed) {
             if (in_array($type, ['title', 'issue'], true)) {
-                $details = BookDetail::whereIn('id', $ids)->lockForUpdate()->get();
+                $details = BookDetail::whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
                 if ($details->count() !== count($ids)) {
                     throw new \RuntimeException('A selected title is no longer available.');
                 }
-                $copies = Book::whereIn('book_detail_id', $ids)->lockForUpdate()->get();
+                $copies = Book::whereIn('book_detail_id', $ids)->orderBy('id')->lockForUpdate()->get();
             } else {
-                $copies = Book::whereIn('id', $ids)->lockForUpdate()->get();
+                $detailIds = Book::whereIn('id', $ids)->pluck('book_detail_id');
+                BookDetail::whereIn('id', $detailIds)->orderBy('id')->lockForUpdate()->get();
+                $copies = Book::whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
                 if ($copies->count() !== count($ids)) {
                     throw new \RuntimeException('A selected copy is no longer available.');
                 }

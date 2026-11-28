@@ -201,15 +201,12 @@ class StudentTable extends Component
 
         $name = $student ? trim("{$student->first_name} {$student->last_name}") : $user->username;
 
-        $inactiveStatus = AccountStatus::where('status_name', 'Inactive')->first();
-        if ($inactiveStatus) {
-            $user->update(['status_id' => $inactiveStatus->id]);
+        try {
+            app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $user->id);
+        } catch (\DomainException $e) {
+            $this->dispatch('toast', message: $e->getMessage(), type: 'error');
+            return;
         }
-
-        if ($student) {
-            $student->delete();
-        }
-        $user->delete();
 
         $this->closeDeleteModal();
         $this->clearSelection();
@@ -241,15 +238,7 @@ class StudentTable extends Component
             return;
         }
 
-        $user->restore();
-        if ($user->student && $user->student->trashed()) {
-            $user->student->restore();
-        }
-
-        $activeStatus = AccountStatus::where('status_name', 'Active')->first();
-        if ($activeStatus) {
-            $user->update(['status_id' => $activeStatus->id]);
-        }
+        app(\App\Services\AccountManagement::class)->restore(auth()->user(), (int) $user->id);
 
         $name = $user->student ? trim("{$user->student->first_name} {$user->student->last_name}") : $user->username;
         $this->dispatch('toast', message: "Student account for {$name} was restored successfully.", type: 'success');
@@ -285,14 +274,11 @@ class StudentTable extends Component
                 continue;
             }
 
-            if ($inactiveStatus) {
-                $account->update(['status_id' => $inactiveStatus->id]);
+            try {
+                app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $account->id);
+            } catch (\DomainException $e) {
+                continue;
             }
-
-            if ($student) {
-                $student->delete();
-            }
-            $account->delete();
 
             $deletedIds[] = $account->id;
             $deletedCount++;
@@ -357,13 +343,7 @@ class StudentTable extends Component
 
         foreach ($accounts as $account) {
             if ($account->trashed() || ($account->student && $account->student->trashed())) {
-                $account->restore();
-                if ($account->student && $account->student->trashed()) {
-                    $account->student->restore();
-                }
-                if ($activeStatus) {
-                    $account->update(['status_id' => $activeStatus->id]);
-                }
+                app(\App\Services\AccountManagement::class)->restore(auth()->user(), (int) $account->id);
                 $restoredCount++;
             }
         }
@@ -385,12 +365,14 @@ class StudentTable extends Component
     public function exportSheets(): array
     {
         abort_unless(EmployeeRoleService::canViewStudents(), 403);
-        $rows = [['Student ID', 'First name', 'Last name', 'Email', 'Program', 'Year level', 'Status']];
-        foreach ($this->buildQuery()->get() as $account) {
-            $student = $account->student;
-            $rows[] = [$student?->school_id_number, $student?->first_name, $student?->last_name, $account->email, $student?->program, $student?->year_level, $account->status?->status_name];
-        }
-        return ['Students' => $rows];
+        $query = $this->buildQuery();
+        return ['Students' => (function () use ($query) {
+            yield ['Student ID', 'First name', 'Last name', 'Email', 'Program', 'Year level', 'Status'];
+            foreach ($query->lazy(200) as $account) {
+                $student = $account->student;
+                yield [$student?->school_id_number, $student?->first_name, $student?->last_name, $account->email, $student?->program, $student?->year_level, $account->status?->status_name];
+            }
+        })()];
     }
 
     protected function getCurrentPageStudentIds(): array

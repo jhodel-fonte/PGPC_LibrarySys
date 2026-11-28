@@ -14,6 +14,9 @@ class SendDueReminders extends Command
 
     public function handle(): int
     {
+        if (DB::connection(config('queue.connections.database.connection'))->getName() !== DB::connection()->getName()) {
+            throw new \LogicException('Reminder jobs and loan markers must use the same database connection.');
+        }
         $days = max(1, (int) \App\Services\LibrarySettings::get('notifications.due_reminder_days'));
         $now = now();
 
@@ -70,7 +73,7 @@ class SendDueReminders extends Command
                                 'Due date' => $dueDate,
                                 'Reminder window' => 'Due within ' . $days . ' days',
                             ],
-                        ))->onConnection('database')->afterCommit());
+                        ))->onConnection('database')->beforeCommit());
                         $loan->due_reminder_for = $loan->due_date;
                         $loan->save();
                     });

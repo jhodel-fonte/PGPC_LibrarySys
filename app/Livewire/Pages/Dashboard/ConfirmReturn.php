@@ -144,79 +144,7 @@ class ConfirmReturn extends Component
         }
 
         try {
-            $returnedItems = [];
-            \App\Services\AuditTrail::transaction('Books returned', function () use (&$returnedItems) {
-                $now = Carbon::now();
-                $librarianId = auth()->user()?->librarian?->id ?? Librarian::first()?->id ?? null;
-
-                $transactions = BorrowingTransaction::with(['book' => fn ($q) => $q->withTrashed(), 'book.bookDetail' => fn ($q) => $q->withTrashed()])
-                    ->where('school_id', $this->studentId)
-                    ->whereIn('id', $this->transactionIds)
-                    ->whereNull('return_date')->whereNull('lost_at')
-                    ->lockForUpdate()
-                    ->get();
-
-                if ($transactions->count() !== count(array_unique($this->transactionIds))) {
-                    throw new \DomainException('Some selected items were already returned or do not belong to this student. Please review the return again.');
-                }
-
-                // Safely resolve Overdue fine type ID
-                $overdueFineTypeId = DB::table('fine_types')->where('name', 'Overdue')->value('id')
-                    ?? DB::table('fine_types')->value('id')
-                    ?? 1;
-
-                foreach ($transactions as $transaction) {
-                    $book = Book::withTrashed()->lockForUpdate()->findOrFail($transaction->book_id);
-                    if ($book->reservations()->whereIn('reservation_status_id', [1, 2])->exists()) {
-                        throw new \DomainException('A returned copy has an active reservation. Please review its circulation record.');
-                    }
-                    $conditionId = (int) $this->returnConditions[$transaction->id];
-                    $condition = BookCondition::findOrFail($conditionId);
-                    $note = trim($this->returnNotes[$transaction->id] ?? '');
-                    // Update borrowing transaction in database
-                    $transaction->update([
-                        'return_date' => $now,
-                        'received_by_id' => $librarianId,
-                        'return_condition_id' => $conditionId,
-                        'return_condition_note' => $note === '' ? null : $note,
-                    ]);
-
-                    // Update physical book copy status to available
-                    $book->update(['book_condition_id' => $conditionId, 'status' => $condition->status === 'Damaged' ? 'damaged' : 'available']);
-
-                    // Generate overdue fine record if applicable
-                    $fineAmount = $transaction->isInsideLibrary() ? 0 : $this->getFineAmount($transaction->due_date, $transaction->book?->bookDetail);
-                    if ($fineAmount > 0) {
-                        \App\Models\Fine::create([
-                            'borrowing_transaction_id' => $transaction->id,
-                            'student_id' => $this->studentId,
-                            'fine_type_id' => $overdueFineTypeId,
-                            'fine_due_date' => (clone $now)->addDays(7),
-                            'amount' => $fineAmount,
-                            'note' => 'Overdue fine accumulated for ' . $this->getOverdueDays($transaction->due_date) . ' days.',
-                            'fine_status' => 'unpaid',
-                            'paid_at' => null,
-                            'created_at' => $now,
-                            'updated_at' => $now,
-                        ]);
-                    }
-
-                    $detail = $transaction->book?->bookDetail;
-                    $returnedItems[] = [
-                        'title' => $detail?->bookData?->book_title ?? 'Returned book',
-                        'details' => [
-                            'Loan reference' => 'LOAN-' . str_pad((string) $transaction->id, 6, '0', STR_PAD_LEFT),
-                            'Accession number' => $transaction->book?->accession_number,
-                            'Call number' => $detail?->call_number,
-                            'ISBN' => $detail?->isbn,
-                            'Borrowed on' => $transaction->issued_date?->format('M d, Y'),
-                            'Returned on' => $now->copy()->setTimezone('Asia/Manila')->format('M d, Y h:i A'),
-                            'Loan type' => $transaction->borrowType?->name,
-                            'Fine assessed' => $fineAmount > 0 ? '₱' . number_format($fineAmount, 2) : 'None',
-                        ],
-                    ];
-                }
-            });
+            app(\App\Services\CirculationService::class)->returnBooks(auth()->user(), (int) $this->studentId, $this->transactionIds, $this->returnConditions, $this->returnNotes);
         } catch (\DomainException $e) {
             $this->errorMessage = $e->getMessage();
             $this->dispatch('return-failed', message: $this->errorMessage);
@@ -226,27 +154,6 @@ class ConfirmReturn extends Component
             $this->errorMessage = 'The return could not be completed. No changes were saved. Please try again or contact the system administrator.';
             $this->dispatch('return-failed', message: $this->errorMessage);
             return;
-        }
-
-        if ($account = Student::with('account')->find($this->studentId)?->account) {
-            foreach ($returnedItems as $item) {
-                try {
-                    $account->notify((new Alerts(
-                        title: 'Book returned',
-                        message: 'Your return has been recorded by the library.',
-                        type: 'success',
-                        actionUrl: \App\Support\EmailUrl::route('student.borrow'),
-                        actionText: 'View loans',
-                        bookTitle: $item['title'],
-                        channels: ['database', 'mail'],
-                        sendSms: true,
-                        smsMessage: 'PGPC Library: ' . $item['title'] . ' return has been recorded by the library.',
-                        details: $item['details'],
-                    ))->onConnection('database')->afterCommit());
-                } catch (\Throwable $e) {
-                    Log::warning('Could not queue return notification: ' . $e->getMessage());
-                }
-            }
         }
 
         // Clean up temporary session data

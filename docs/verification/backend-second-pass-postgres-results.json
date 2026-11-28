@@ -1,0 +1,26 @@
+{
+  "result": "passed",
+  "checks": [
+    "single-copy checkout",
+    "student capacity",
+    "cancellation versus fulfillment",
+    "copy-count trigger",
+    "fail-closed RLS",
+    "student identity scope",
+    "system scope restoration",
+    "request identity restoration",
+    "failed system scope restoration",
+    "atomic interaction upsert",
+    "checkout versus reservation",
+    "account deletion versus checkout",
+    "duplicate return",
+    "simultaneous waitlist allocation",
+    "extension versus expiration",
+    "duplicate payment",
+    "restricted role concurrency writes",
+    "actual runtime login checkout and return",
+    "runtime audit and interaction writes",
+    "fresh migration requires secure role provisioning"
+  ],
+  "query_plan": "docs/verification/backend-second-pass-loan-query-plan.json"
+}

@@ -19,7 +19,7 @@ class StudentLoanStatusTest extends TestCase
             ['2026-11-03 09:00:00', 'Due in 1 day'],
             ['2026-11-05 09:00:00', 'Due in 3 days'],
         ] as [$due, $expected]) {
-            $loan = new BorrowingTransaction(['due_date' => $due ? Carbon::parse($due, 'Asia/Manila') : null]);
+            $loan = new BorrowingTransaction(['due_date' => $due ? Carbon::parse($due, 'Asia/Manila')->setTimezone(config('app.timezone')) : null]);
             $this->blade('<x-student.loan-status :loan="$loan" />', ['loan' => $loan])->assertSee($expected);
         }
 

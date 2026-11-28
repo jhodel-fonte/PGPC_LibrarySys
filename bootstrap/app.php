@@ -13,6 +13,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->authenticateSessions();
+        $middleware->web(append: [\App\Http\Middleware\EnsureAccountEnabled::class, \App\Http\Middleware\SetDatabaseIdentity::class]);
         $middleware->redirectGuestsTo(function (Request $request) {
             if ($request->is('admin*') || $request->is('librarian*') || $request->is('staff*') || $request->is('employee*')) {
                 return route('employee.login');
@@ -39,6 +41,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $middleware->alias([
+            'verified' => \App\Http\Middleware\EnsureEmailVerified::class,
             'role' => \App\Http\Middleware\RoleMiddleware::class,
             'permission' => \App\Http\Middleware\PermissionMiddleware::class,
             'check_policy' => \App\Http\Middleware\CheckPolicyAcknowledgements::class,

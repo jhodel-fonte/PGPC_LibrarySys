@@ -2,100 +2,65 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Pages\Dashboard\StudentDetail;
 use App\Models\Account;
+use App\Models\Student;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Livewire\Volt\Volt;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class ProfileTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_profile_page_is_displayed(): void
+    private function student(): Account
     {
-        $user = Account::factory()->create();
-
-        $response = $this->actingAs($user)->get('/profile');
-
-        $response
-            ->assertOk()
-            ->assertSeeVolt('profile.update-profile-information-form')
-            ->assertSeeVolt('profile.update-password-form')
-            ->assertSeeVolt('profile.delete-user-form');
+        $account = Account::factory()->create(['role_id' => 4]);
+        Student::create(['account_id' => $account->id, 'school_id_number' => 'PROFILE-'.$account->id,
+            'first_name' => 'Original', 'last_name' => 'Student', 'library_status_id' => 1]);
+        return $account;
     }
 
-    public function test_profile_information_can_be_updated(): void
+    public function test_active_student_profile_page_is_displayed(): void
     {
-        $user = Account::factory()->create();
-
-        $this->actingAs($user);
-
-        $component = Volt::test('profile.update-profile-information-form')
-            ->set('username', 'Test User')
-            ->set('email', 'test@example.com')
-            ->call('updateProfileInformation');
-
-        $component
-            ->assertHasNoErrors()
-            ->assertNoRedirect();
-
-        $user->refresh();
-
-        $this->assertSame('Test User', $user->username);
-        $this->assertSame('test@example.com', $user->email);
-        $this->assertNull($user->email_verified_at);
+        $account = $this->student();
+        $this->actingAs($account)->get(route('student.profile'))->assertOk()->assertSeeLivewire(StudentDetail::class);
     }
 
-    public function test_email_verification_status_is_unchanged_when_the_email_address_is_unchanged(): void
+    public function test_current_profile_component_updates_own_information(): void
     {
-        $user = Account::factory()->create();
-
-        $this->actingAs($user);
-
-        $component = Volt::test('profile.update-profile-information-form')
-            ->set('username', 'Test User')
-            ->set('email', $user->email)
-            ->call('updateProfileInformation');
-
-        $component
-            ->assertHasNoErrors()
-            ->assertNoRedirect();
-
-        $this->assertNotNull($user->refresh()->email_verified_at);
+        $account = $this->student();
+        Livewire::actingAs($account)->test(StudentDetail::class, ['userId' => $account->id, 'isProfile' => true])
+            ->set('editFirstName', 'Updated')->set('editEmail', 'profile-updated@example.test')
+            ->call('saveEditModal')->assertHasNoErrors();
+        $this->assertSame('Updated', $account->fresh()->student->first_name);
+        $this->assertSame('profile-updated@example.test', $account->fresh()->email);
+        $this->assertFalse($account->fresh()->is_email_verified);
+        $this->assertNull($account->fresh()->email_verified_at);
     }
 
-    public function test_user_can_delete_their_account(): void
+    public function test_unchanged_email_keeps_its_verification(): void
     {
-        $user = Account::factory()->create();
-
-        $this->actingAs($user);
-
-        $component = Volt::test('profile.delete-user-form')
-            ->set('password', 'password')
-            ->call('deleteUser');
-
-        $component
-            ->assertHasNoErrors()
-            ->assertRedirect('/');
-
-        $this->assertGuest();
-        $this->assertNull($user->fresh());
+        $account = $this->student();
+        Livewire::actingAs($account)->test(StudentDetail::class, ['userId' => $account->id, 'isProfile' => true])
+            ->set('editFirstName', 'Updated')->call('saveEditModal')->assertHasNoErrors();
+        $this->assertTrue($account->fresh()->is_email_verified);
+        $this->assertNotNull($account->fresh()->email_verified_at);
     }
 
-    public function test_correct_password_must_be_provided_to_delete_account(): void
+    public function test_student_cannot_load_another_profile(): void
     {
-        $user = Account::factory()->create();
+        $account = $this->student();
+        $other = $this->student();
+        Livewire::actingAs($account)->test(StudentDetail::class, ['userId' => $other->id])->assertForbidden();
+    }
 
-        $this->actingAs($user);
-
-        $component = Volt::test('profile.delete-user-form')
-            ->set('password', 'wrong-password')
-            ->call('deleteUser');
-
-        $component
-            ->assertHasErrors('password')
-            ->assertNoRedirect();
-
-        $this->assertNotNull($user->fresh());
+    public function test_profile_target_cannot_be_replaced_from_the_browser(): void
+    {
+        $account = $this->student();
+        $other = $this->student();
+        $this->expectException(\Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException::class);
+        Livewire::actingAs($account)->test(StudentDetail::class, ['userId' => $account->id, 'isProfile' => true])
+            ->set('userId', $other->id);
     }
 }

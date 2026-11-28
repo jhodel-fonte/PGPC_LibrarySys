@@ -245,7 +245,7 @@ class ReservationWaitlistTest extends TestCase
     public function test_blocked_account_cannot_join_queue(): void
     {
         DB::table('accounts')->where('id', 1)->update(['reservations_blocked' => true]);
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(\DomainException::class);
         app(ReservationWaitlistService::class)->join(1, Account::findOrFail(1));
     }
 
@@ -326,7 +326,7 @@ class ReservationWaitlistTest extends TestCase
         try {
             app(ReservationApprovalService::class)->approve($reservation->id);
             $this->fail('Expired reservations must not be approved.');
-        } catch (\RuntimeException $e) {
+        } catch (\DomainException $e) {
             $this->assertStringContainsString('deadline', $e->getMessage());
         }
         app(ReservationWaitlistService::class)->expireReservations();

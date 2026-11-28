@@ -251,7 +251,8 @@ class BookManager extends Component
         $this->validate();
 
         \Illuminate\Support\Facades\DB::transaction(function () {
-            $book = Book::lockForUpdate()->findOrFail($this->editingBookId);
+            $book = app(\App\Services\CatalogCopyService::class)->lock([$this->editingBookId])->first();
+            abort_unless($book, 404);
             $book->validateCopyState((int) $this->editConditionId, $this->editStatus, 'editStatus');
             $book->update([
                 'code' => trim($this->editCode) ?: null,
@@ -272,7 +273,8 @@ class BookManager extends Component
         }
 
         \Illuminate\Support\Facades\DB::transaction(function () use ($bookId, $conditionId) {
-            $book = Book::lockForUpdate()->findOrFail($bookId);
+            $book = app(\App\Services\CatalogCopyService::class)->lock([$bookId])->first();
+            abort_unless($book, 404);
             $condition = BookCondition::findOrFail($conditionId);
             $condName = $condition ? $condition->status : 'Condition';
 
@@ -314,15 +316,14 @@ class BookManager extends Component
         $id = is_array($copyId) ? ($copyId['copyId'] ?? $copyId['id'] ?? null) : $copyId;
         if (!$id) return;
 
-        if (auth()->check() && !auth()->user()->can('update', Book::class) && !auth()->user()->can('create', Book::class)) {
+        if (!auth()->user()?->can('update', Book::class) && !auth()->user()?->can('create', Book::class)) {
             $this->dispatch('toast', message: 'Unauthorized action to restore book copy.', type: 'error');
             return;
         }
 
         $book = Book::withTrashed()->find($id);
         if ($book && $book->trashed()) {
-            BookDetail::onlyTrashed()->find($book->book_detail_id)?->restore();
-            $book->restore();
+            app(\App\Services\CatalogCopyService::class)->restore(auth()->user(), [$book->id]);
             $this->dispatch('toast', message: 'Book copy "' . $book->accession_number . '" was restored successfully.', type: 'success');
             $this->dispatch('copy-updated', bookDetailId: $book->book_detail_id, copyId: $book->id);
             $this->dispatch('book-details-updated');
@@ -354,13 +355,13 @@ class BookManager extends Component
     {
         if (empty($this->selectedCopies)) return;
 
-        if (auth()->check() && !auth()->user()->can('update', Book::class)) {
+        if (!auth()->user()?->can('update', Book::class)) {
             abort(403, 'Unauthorized action. You do not have permission to update book copies.');
         }
 
         $count = count($this->selectedCopies);
         \Illuminate\Support\Facades\DB::transaction(function () {
-            Book::whereIn('id', $this->selectedCopies)->get()->each->update(['location' => trim($this->bulkLocation) ?: null]);
+            app(\App\Services\CatalogCopyService::class)->lock($this->selectedCopies)->each->update(['location' => trim($this->bulkLocation) ?: null]);
         });
 
         $this->dispatch('toast', message: "Updated location for {$count} copies.", type: 'success');
@@ -392,7 +393,7 @@ class BookManager extends Component
         };
 
         \Illuminate\Support\Facades\DB::transaction(function () use ($newStatus) {
-            foreach (Book::whereIn('id', $this->selectedCopies)->orderBy('id')->lockForUpdate()->get() as $book) {
+            foreach (app(\App\Services\CatalogCopyService::class)->lock($this->selectedCopies) as $book) {
                 $status = $newStatus ?? $book->status;
                 $book->validateCopyState((int) $this->bulkConditionId, $status, 'bulkConditionId');
                 $book->update([
@@ -427,17 +428,13 @@ class BookManager extends Component
     {
         if (empty($this->selectedCopies)) return;
 
-        if (auth()->check() && !auth()->user()->can('update', Book::class) && !auth()->user()->can('create', Book::class)) {
+        if (!auth()->user()?->can('update', Book::class) && !auth()->user()?->can('create', Book::class)) {
             $this->dispatch('toast', message: 'Unauthorized action to restore book copies.', type: 'error');
             return;
         }
 
         $books = Book::onlyTrashed()->whereIn('id', $this->selectedCopies)->get();
-        $count = \Illuminate\Support\Facades\DB::transaction(function () use ($books) {
-            BookDetail::onlyTrashed()->whereIn('id', $books->pluck('book_detail_id'))->get()->each->restore();
-            $books->each->restore();
-            return $books->count();
-        });
+        $count = app(\App\Services\CatalogCopyService::class)->restore(auth()->user(), $books->modelKeys())->count();
         if ($count > 0) {
             $this->dispatch('toast', message: "Restored {$count} book copies successfully.", type: 'success');
             $this->dispatch('book-details-updated');
@@ -452,17 +449,13 @@ class BookManager extends Component
         $ids = is_array($copyIds) && isset($copyIds['copyIds']) ? $copyIds['copyIds'] : (array) $copyIds;
         if (empty($ids)) return;
 
-        if (auth()->check() && !auth()->user()->can('update', Book::class) && !auth()->user()->can('create', Book::class)) {
+        if (!auth()->user()?->can('update', Book::class) && !auth()->user()?->can('create', Book::class)) {
             $this->dispatch('toast', message: 'Unauthorized action to restore book copies.', type: 'error');
             return;
         }
 
         $books = Book::onlyTrashed()->whereIn('id', $ids)->get();
-        $count = \Illuminate\Support\Facades\DB::transaction(function () use ($books) {
-            BookDetail::onlyTrashed()->whereIn('id', $books->pluck('book_detail_id'))->get()->each->restore();
-            $books->each->restore();
-            return $books->count();
-        });
+        $count = app(\App\Services\CatalogCopyService::class)->restore(auth()->user(), $books->modelKeys())->count();
         if ($count > 0) {
             $this->dispatch('toast', message: "Restored {$count} book copies successfully.", type: 'success');
             $this->dispatch('book-details-updated');
@@ -482,13 +475,20 @@ class BookManager extends Component
     {
         abort_unless(auth()->user()?->can('viewAny', Book::class), 403);
         $titles = $this->inventoryView === 'Titles';
-        $rows = [$titles ? ['Title', 'ISBN', 'Copies'] : ['Title', 'ISBN', 'Accession number', 'Code', 'Location', 'Condition', 'Status']];
-        foreach ($this->buildQuery()->get() as $book) {
-            $rows[] = $titles
-                ? [$book->bookDetail?->bookData?->book_title, $book->bookDetail?->isbn, $book->bookDetail?->books->count() ?? 0]
-                : [$book->bookDetail?->bookData?->book_title, $book->bookDetail?->isbn, $book->accession_number, $book->code, $book->location, $book->condition?->status, $book->status];
-        }
-        return ['Catalog' => $rows];
+        $deleted = \App\Services\EmployeeRoleService::isAdmin() && $this->activeTab === 'Deleted';
+        $query = $this->buildQuery()->withoutEagerLoads()->with([
+            'condition', 'bookDetail' => fn ($q) => $q->withTrashed()->withCount([
+                'books' => fn ($copies) => $deleted ? $copies->onlyTrashed() : $copies,
+            ]), 'bookDetail.bookData' => fn ($q) => $q->withTrashed(),
+        ]);
+        return ['Catalog' => (function () use ($query, $titles) {
+            yield $titles ? ['Title', 'ISBN', 'Copies'] : ['Title', 'ISBN', 'Accession number', 'Code', 'Location', 'Condition', 'Status'];
+            foreach ($query->lazy(200) as $book) {
+                yield $titles
+                    ? [$book->bookDetail?->bookData?->book_title, $book->bookDetail?->isbn, $book->bookDetail?->books_count ?? 0]
+                    : [$book->bookDetail?->bookData?->book_title, $book->bookDetail?->isbn, $book->accession_number, $book->code, $book->location, $book->condition?->status, $book->status];
+            }
+        })()];
     }
 
     protected function getCurrentPageBookIds(): array

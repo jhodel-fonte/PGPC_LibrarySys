@@ -233,7 +233,7 @@
             <div tabindex="0" role="region" aria-label="Fines and payments" class="admin-mobile-table-scroll max-w-full overflow-x-auto"><table class="admin-mobile-table w-full text-left text-sm">
                 <thead class="bg-slate-50 text-slate-600"><tr><th class="p-4">Book / fine</th><th class="p-4">Amount</th><th class="p-4">Status</th><th class="p-4">Payment confirmed by</th><th class="p-4">Action</th></tr></thead>
                 <tbody class="divide-y divide-slate-100">
-                    @forelse($this->student?->fines?->sortByDesc('created_at') ?? collect() as $fine)
+                    @forelse($this->fines as $fine)
                         <tr wire:key="fine-{{ $fine->id }}">
                             <td data-label="Book / fine" class="p-4"><div><div class="font-semibold">{{ $fine->transaction?->book?->bookDetail?->bookData?->book_title ?? 'Book unavailable' }}</div><div class="text-slate-500">{{ $fine->fineType?->name ?? 'Fine' }} · {{ $fine->note }}</div></div></td>
                             <td data-label="Amount" class="p-4">₱{{ number_format($fine->amount, 2) }}</td>
@@ -245,12 +245,13 @@
                         <tr><td colspan="5" class="p-6 text-center text-slate-500">No fines recorded.</td></tr>
                     @endforelse
                 </tbody>
-            </table></div>
+            </table>
+                {{ $this->fines->links() }}</div>
         </div>
     @endif
 
     @if($paymentFineId)
-        @php $paymentFine = $this->student?->fines->firstWhere('id', $paymentFineId); @endphp
+        @php $paymentFine = $this->paymentFine; @endphp
         <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby="fine-payment-title">
             <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
                 <h2 id="fine-payment-title" class="text-lg font-bold text-[#102B70]">Confirm payment</h2>

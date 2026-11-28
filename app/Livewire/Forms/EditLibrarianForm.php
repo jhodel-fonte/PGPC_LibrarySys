@@ -13,13 +13,16 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
+use Livewire\Attributes\Locked;
 use Livewire\WithFileUploads;
 
 class EditLibrarianForm extends Component
 {
     use WithFileUploads, SanitizesRequestInput;
 
+    #[Locked]
     public int|string $userId;
+    #[Locked]
     public ?int $librarianId = null;
 
     // Personal Information
@@ -205,7 +208,8 @@ class EditLibrarianForm extends Component
     public function save()
     {
         $account = Account::findOrFail($this->userId);
-        $librarian = Librarian::findOrFail($this->librarianId);
+        app(\App\Services\AccountManagement::class)->authorize(auth()->user(), $account, 'edit');
+        $librarian = $account->librarian()->findOrFail($this->librarianId);
 
         $this->authorize('update', $librarian);
 
@@ -224,15 +228,15 @@ class EditLibrarianForm extends Component
         }
 
         $disk = config('settings.user_images.disk', 'public');
-        $imagePathToSave = $librarian->getRawOriginal('image_url');
+        $oldPhoto = $librarian->getRawOriginal('image_url');
+        $imagePathToSave = $oldPhoto;
+        $newPhoto = null;
+        $committed = false;
 
         try {
             $targetRoleName = ($this->role === 'librarian_head' || $this->role === 'head_librarian')
                 ? 'Head Librarian'
                 : 'Librarian';
-
-            $roleId = Role::where('name', $targetRoleName)->value('id')
-                ?? throw new \RuntimeException("{$targetRoleName} role is not configured in the system.");
 
             if ($this->photo) {
                 $configuredDir = config('settings.profile_image_dir.librarian', '/storage/image/profile/librarian/');
@@ -243,75 +247,38 @@ class EditLibrarianForm extends Component
 
                 Storage::disk($disk)->makeDirectory($diskDir);
                 $storedPath = $this->photo->store($diskDir, $disk);
+                if (! $storedPath) throw new \RuntimeException('The photo could not be saved.');
 
                 if ($storedPath) {
-                    $oldRaw = $librarian->getRawOriginal('image_url');
-                    if ($oldRaw && Storage::disk($disk)->exists($oldRaw)) {
-                        Storage::disk($disk)->delete($oldRaw);
-                    }
                     $imagePathToSave = $storedPath;
+                    $newPhoto = $storedPath;
                 }
             } elseif ($this->removeExistingPhoto) {
-                $oldRaw = $librarian->getRawOriginal('image_url');
-                if ($oldRaw && Storage::disk($disk)->exists($oldRaw)) {
-                    Storage::disk($disk)->delete($oldRaw);
-                }
                 $imagePathToSave = null;
             }
 
-            \App\Services\AuditTrail::transaction('Librarian account updated', function () use ($account, $librarian, $roleId, $imagePathToSave) {
-                $account->update([
-                    'role_id' => $roleId,
-                    'email' => $this->email,
-                ]);
+            app(\App\Services\AccountManagement::class)->updateProfile(auth()->user(), (int) $account->id, [
+                'first_name' => $this->firstName, 'middle_name' => $this->middleName ?: null,
+                'last_name' => $this->lastName, 'contact_num' => $this->contactNum ?: null,
+                'email' => $this->email, 'school_id_number' => $this->schoolIdNumber, 'image_url' => $imagePathToSave,
+                'role' => $targetRoleName, 'permissions' => $this->permissions,
+            ], true);
 
-                $librarian->update([
-                    'school_id_number' => $this->schoolIdNumber,
-                    'first_name' => $this->firstName,
-                    'middle_name' => $this->middleName ?: null,
-                    'last_name' => $this->lastName,
-                    'contact_num' => $this->contactNum ?: null,
-                    'image_url' => $imagePathToSave,
-                ]);
+            $committed = true;
+            if ($oldPhoto && $oldPhoto !== $imagePathToSave) {
+                try { if (! Storage::disk($disk)->delete($oldPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
+            }
 
-                // Sync custom account permissions
-                if (!empty($this->permissions)) {
-                    $permissionsToSync = $this->permissions;
-                    if (array_key_exists('manage_circulation', $permissionsToSync)) {
-                        $isCircAllowed = (bool) $permissionsToSync['manage_circulation'];
-                        $permissionsToSync['view_circulation'] = $isCircAllowed;
-                        $permissionsToSync['borrow_book'] = $isCircAllowed;
-                        $permissionsToSync['return_book'] = $isCircAllowed;
-                    }
-
-                    $permissionRecords = Permission::whereIn('name', array_keys($permissionsToSync))
-                        ->get()
-                        ->keyBy('name');
-
-                    $syncData = [];
-                    foreach ($permissionsToSync as $permName => $isAllowed) {
-                        if (isset($permissionRecords[$permName])) {
-                            $syncData[$permissionRecords[$permName]->id] = [
-                                'is_allowed' => (bool) $isAllowed,
-                            ];
-                        }
-                    }
-
-                    if (!empty($syncData)) {
-                        $before = $account->permissions()->get()->mapWithKeys(fn ($permission) => [$permission->name => (bool) $permission->pivot->is_allowed])->all();
-                        $account->permissions()->sync($syncData);
-                        $after = $account->permissions()->get()->mapWithKeys(fn ($permission) => [$permission->name => (bool) $permission->pivot->is_allowed])->all();
-                        if ($before != $after) \App\Services\AuditTrail::record($account, 'permissions_changed', $before, $after);
-                    }
-                }
-            });
-
+            $librarian->refresh();
             $fullName = e(trim("{$librarian->first_name} {$librarian->last_name}"));
             session()->flash('status', "Librarian profile for {$fullName} ({$librarian->school_id_number}) updated successfully.");
 
             $prefix = request()->is('librarian*') ? 'librarian.' : 'admin.';
             return $this->redirect(route($prefix . 'user-details', $account->encrypted_id), navigate: true);
         } catch (\Throwable $e) {
+            if (! $committed && $newPhoto) {
+                try { if (! Storage::disk($disk)->delete($newPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
+            }
             Log::error('Failed to update librarian: ' . $e->getMessage(), ['exception' => $e]);
             $this->errorMessage = 'Failed to update librarian profile. ' . $e->getMessage();
             $this->dispatch('scroll-to-error', field: 'error-banner', message: $this->errorMessage);

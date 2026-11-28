@@ -17,10 +17,10 @@ class EmailVerificationTest extends TestCase
     {
         $user = Account::factory()->unverified()->create();
 
-        $response = $this->actingAs($user)->get('/verify-email');
+        $response = $this->actingAs($user)->get(route('verification.notice'));
 
         $response
-            ->assertSeeVolt('pages.auth.verify-email')
+            ->assertViewIs('auth.verify-email')
             ->assertStatus(200);
     }
 
@@ -40,7 +40,7 @@ class EmailVerificationTest extends TestCase
 
         Event::assertDispatched(Verified::class);
         $this->assertTrue($user->fresh()->hasVerifiedEmail());
-        $response->assertRedirect(route('dashboard', absolute: false).'?verified=1');
+        $response->assertRedirect(route('student.dashboard').'?verified=1');
     }
 
     public function test_email_is_not_verified_with_invalid_hash(): void

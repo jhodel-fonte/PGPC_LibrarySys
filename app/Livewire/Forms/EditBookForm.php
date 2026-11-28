@@ -218,7 +218,7 @@ class EditBookForm extends Component
         $autofill = session()->get('open_library_autofill');
         if (($autofill['detail_id'] ?? null) === $this->bookDetailId) {
             session()->forget('open_library_autofill');
-            $this->lookupIsbn($autofill['isbn'], $autofill['data']);
+            $this->fillFromIsbn($autofill['isbn'], $autofill['data']);
         }
     }
 
@@ -364,13 +364,14 @@ class EditBookForm extends Component
         $maxSetting = config('settings.book_covers.max_size', config('settings.coverFile_max_size', '5MB'));
         $maxKb = $this->parseSizeToKilobytes($maxSetting);
 
+        $this->status = strtolower(trim($this->status));
         $bookCopyId = $this->bookId ?: 'NULL';
 
         try {
             $this->validate([
                 'accessionNumber' => 'required|string|max:50|unique:books,accession_number,' . $bookCopyId . ',id',
                 'barcode' => 'nullable|string|max:50|unique:books,code,' . $bookCopyId . ',id',
-                'status' => 'required|string',
+                'status' => 'required|in:available,borrowed,reserved,damaged,lost,maintenance',
                 'location' => 'nullable|string|max:100',
                 'dateAcquired' => 'nullable|date',
 
@@ -431,9 +432,12 @@ class EditBookForm extends Component
             return;
         }
 
+        $newCoverToCleanup = null;
+        $oldCoverToDelete = null;
+        $committed = false;
         try {
-            \App\Services\AuditTrail::transaction('Catalog entry updated', function () {
-                $bookDetail = BookDetail::with(['bookData', 'books'])->findOrFail($this->bookDetailId);
+            \App\Services\AuditTrail::transaction('Catalog entry updated', function () use (&$newCoverToCleanup, &$oldCoverToDelete) {
+                $bookDetail = BookDetail::with(['bookData', 'books'])->lockForUpdate()->findOrFail($this->bookDetailId);
                 $bookData = $bookDetail->bookData;
 
                 // 1. Resolve Languages
@@ -571,6 +575,7 @@ class EditBookForm extends Component
                             $stored = $image->storeAs('book_cover', $filename, 'public');
                             if ($stored) {
                                 $coverPath = $filename;
+                                $newCoverToCleanup = 'book_cover/'.$filename;
                                 $newCoverStored = true;
                             }
                         }
@@ -581,6 +586,7 @@ class EditBookForm extends Component
                                 $stored = $this->coverImage->store('book_cover', 'public');
                                 if ($stored) {
                                     $coverPath = basename($stored);
+                                    $newCoverToCleanup = $stored;
                                     $newCoverStored = true;
                                 }
                             }
@@ -593,7 +599,7 @@ class EditBookForm extends Component
                     if ($newCoverStored && $oldCover && $oldCover !== $coverPath) {
                         $cleanOld = basename($oldCover);
                         if ($cleanOld && Storage::disk('public')->exists('book_cover/' . $cleanOld)) {
-                            Storage::disk('public')->delete('book_cover/' . $cleanOld);
+                            $oldCoverToDelete = 'book_cover/'.$cleanOld;
                         }
                     }
                 }
@@ -632,8 +638,10 @@ class EditBookForm extends Component
                 }
 
                 // 8. Update or Create Physical Book Copy
-                $book = $this->bookId ? Book::find($this->bookId) : $bookDetail->books->first();
+                $book = $this->bookId ? Book::lockForUpdate()->findOrFail($this->bookId) : $bookDetail->books()->orderBy('id')->lockForUpdate()->first();
                 if ($book) {
+                    abort_unless((int) $book->book_detail_id === (int) $bookDetail->id, 422);
+                    $book->validateCopyState((int) $book->book_condition_id, $this->status);
                     $book->update([
                         'accession_number' => trim($this->accessionNumber),
                         'code' => trim($this->barcode) ?: null,
@@ -643,6 +651,7 @@ class EditBookForm extends Component
                     ]);
                 } else {
                     $condition = BookCondition::where('status', 'Good')->first() ?? BookCondition::first();
+                    (new Book)->validateCopyState((int) ($condition?->id ?? 1), $this->status);
                     $book = Book::create([
                         'book_detail_id' => $bookDetail->id,
                         'book_condition_id' => $condition ? $condition->id : 1,
@@ -661,12 +670,22 @@ class EditBookForm extends Component
                 }
             });
 
+            $committed = true;
+            if ($oldCoverToDelete) {
+                try {
+                    if (! BookDetail::where('cover_image', basename($oldCoverToDelete))->exists() && ! Storage::disk('public')->delete($oldCoverToDelete)) throw new \RuntimeException('Cover cleanup failed.');
+                } catch (\Throwable $cleanupError) { report($cleanupError); }
+            }
+
             session()->flash('successMessage', 'Book "' . $this->bookTitle . '" updated successfully.');
             $this->dispatch('toast', message: 'Book updated successfully.', type: 'success');
 
             $prefix = request()->is('librarian*') ? 'librarian.' : 'admin.';
             return redirect()->route($prefix . 'book-management.index');
         } catch (\Throwable $e) {
+            if (! $committed && $newCoverToCleanup) {
+                try { if (! Storage::disk('public')->delete($newCoverToCleanup)) throw new \RuntimeException('Cover cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
+            }
             Log::error('Edit Book Error: ' . $e->getMessage(), [
                 'trace' => $e->getTraceAsString(),
             ]);

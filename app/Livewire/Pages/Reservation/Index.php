@@ -241,7 +241,8 @@ class Index extends Component
                 $this->closeModal();
                 $this->dispatch('toast', message: 'You joined the waitlist. We will notify you when a copy is reserved for you.', type: 'success');
             } catch (\Throwable $e) {
-                $this->dispatch('toast', message: $e->getMessage(), type: 'error');
+                if (! $e instanceof \DomainException) report($e);
+                $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The waitlist request could not be completed. Please try again.', type: 'error');
             }
             return;
         }
@@ -259,70 +260,13 @@ class Index extends Component
             return;
         }
 
-        // Check if student already has 3 or more active reservations
-        $activeCount = BookReservation::where('student_id', $student->id)
-            ->whereIn('reservation_status_id', [1, 2])
-            ->count();
-
-        if ($activeCount >= 3) {
-            $this->dispatch('toast', message: 'You have reached the maximum limit of 3 active book reservations.', type: 'error');
-            return;
-        }
-
         $this->isSubmitting = true;
 
         try {
-            app(\App\Services\ReservationWaitlistService::class)->allocate($this->selectedBookDetailId);
-            $reservation = \App\Services\AuditTrail::transaction('Reservation created', function () use ($student) {
-                $detail = BookDetail::whereHas('bookData')->lockForUpdate()->findOrFail($this->selectedBookDetailId);
-                if ($detail->periodicalIssue && ! $detail->periodicalIssue->borrowable) {
-                    throw new \RuntimeException('This issue is for library use only.');
-                }
-                if (BookReservation::where('student_id', $student->id)->whereIn('reservation_status_id', [1, 2])
-                    ->whereHas('book', fn ($q) => $q->where('book_detail_id', $detail->id))->exists()) {
-                    throw new \RuntimeException('You already have an active reservation for this item.');
-                }
-                if (app(\App\Services\ReservationWaitlistService::class)->hasEligibleWaiter($detail->id)) {
-                    throw new \RuntimeException('Copies are reserved for people already on the waitlist.');
-                }
-                $book = Book::lockForUpdate()->findOrFail($this->selectedBookCopyId);
-                \App\Models\Student::lockForUpdate()->findOrFail($student->id);
-                if (! \App\Services\ReservationSettings::hasCapacity($student->id)) {
-                    throw new \RuntimeException('Return overdue books or reduce your active loans and reservations before reserving.');
-                }
-                if (BookReservation::where('student_id', $student->id)->whereIn('reservation_status_id', [1, 2])->count() >= 3) {
-                    throw new \RuntimeException('You have reached the maximum limit of 3 active book reservations.');
-                }
-
-                if ($book->book_detail_id !== $detail->id || $book->status !== 'available') {
-                    throw new \RuntimeException('This book copy is no longer available. Please select another copy or title.');
-                }
-
-                $pendingStatus = ReservationStatus::where('status', 'like', '%pending%')->first();
-                $pendingStatusId = $pendingStatus ? $pendingStatus->id : 1;
-
-                $newReservation = BookReservation::create([
-                    'book_id' => $book->id,
-                    'student_id' => $student->id,
-                    'account_id' => $student->account_id ?? Auth::id(),
-                    'reservation_status_id' => $pendingStatusId,
-                    'reservation_date' => now(),
-                    'due_date' => Carbon::parse($this->pickupDate, 'Asia/Manila')->setTime(17, 0)->setTimezone(config('app.timezone')),
-                    'comment' => trim($this->studentComment) ?: 'Student reservation through student portal',
-                ]);
-
-                // Mark copy as reserved
-                $book->update(['status' => 'reserved']);
-
-                app(\App\Services\ReservationNotificationService::class)->notifyStaff($newReservation);
-                return $newReservation;
-            });
-
-            try {
-                app(\App\Services\ReservationNotificationService::class)->created($reservation);
-            } catch (\Throwable $e) {
-                report($e);
-            }
+            $reservation = app(\App\Services\ReservationService::class)->create(
+                Auth::user(), (int) $student->id, (int) $this->selectedBookDetailId,
+                $this->selectedBookCopyId, $this->pickupDate, $this->studentComment
+            );
 
             $this->closeModal();
             $this->isSubmitting = false;
@@ -330,7 +274,7 @@ class Index extends Component
             return redirect()->route('student.reservations.confirmation', ['reservation' => str_pad((string) $reservation->id, 5, '0', STR_PAD_LEFT)]);
         } catch (\Throwable $e) {
             $this->isSubmitting = false;
-            $this->dispatch('toast', message: 'Reservation failed: ' . $e->getMessage(), type: 'error');
+            $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The reservation could not be completed. Please try again.', type: 'error');
         }
     }
 

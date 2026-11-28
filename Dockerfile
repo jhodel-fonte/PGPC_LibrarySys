@@ -34,6 +34,9 @@ WORKDIR /var/www
 # Copy application source files
 COPY . .
 
+RUN mkdir -p storage/app/private storage/app/public storage/logs \
+    storage/framework/cache/data storage/framework/sessions storage/framework/views bootstrap/cache
+
 # Install production dependencies
 RUN composer install \
     --no-interaction \
@@ -46,7 +49,7 @@ RUN php artisan package:discover --ansi \
     && php artisan livewire:publish --assets
 
 # Build Vite frontend assets
-RUN npm install \
+RUN npm ci \
     && npm run build
 
 # Install Nginx and Supervisor configurations

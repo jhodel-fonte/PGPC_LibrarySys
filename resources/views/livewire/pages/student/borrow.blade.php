@@ -72,7 +72,7 @@
                     wire:click="setTab('fines')" 
                     class="min-h-11 px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-normal flex-1 cursor-pointer {{ $activeTab === 'fines' ? 'bg-[#102B70] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' }}"
                 >
-                    Fines & Penalties ({{ $fines->count() }})
+                    Fines & Penalties ({{ $fineCount }})
                 </button>
             </div>
 
@@ -505,6 +505,7 @@
                     </table>
                 </div>
             </div>
+            {{ $fines->links('components.widget.cursor-pagination') }}
         @endif
 
     </div>

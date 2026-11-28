@@ -93,11 +93,14 @@ class ImportStudents extends Component
     public function retryInvitation(int $rowId): void
     {
         abort_unless(EmployeeRoleService::canCreateStudent(), 403);
-        $row = $this->import()?->rows()->whereKey($rowId)->where('email_status', 'failed')->firstOrFail();
-        if ($row && $row->account_id) {
+        $import = $this->import();
+        abort_unless($import, 404);
+        DB::transaction(function () use ($import, $rowId) {
+            $row = $import->rows()->whereKey($rowId)->where('email_status', 'failed')->lockForUpdate()->firstOrFail();
+            if (! $row->account_id) return;
             $row->update(['email_status' => 'pending', 'email_error' => null]);
-            SendStudentImportInvitation::dispatch($row->id)->onConnection('database');
-        }
+            SendStudentImportInvitation::dispatch($row->id)->onConnection('database')->beforeCommit();
+        });
     }
 
     public function downloadErrors()

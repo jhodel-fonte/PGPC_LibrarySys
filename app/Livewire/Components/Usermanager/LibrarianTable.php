@@ -195,15 +195,7 @@ class LibrarianTable extends Component
             }
         }
 
-        DB::transaction(function () use ($user) {
-            $inactiveStatus = AccountStatus::where('status_name', 'Inactive')->first();
-            if ($inactiveStatus) {
-                $user->update(['status_id' => $inactiveStatus->id]);
-            }
-
-            $user->librarian?->delete();
-            $user->delete();
-        });
+        app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $user->id);
 
         $name = $this->selectedLibrarianName;
         $userId = $user->id;
@@ -238,17 +230,7 @@ class LibrarianTable extends Component
             }
         }
 
-        DB::transaction(function () use ($user) {
-            $user->restore();
-            if ($user->librarian && $user->librarian->trashed()) {
-                $user->librarian->restore();
-            }
-
-            $activeStatus = AccountStatus::where('status_name', 'Active')->first();
-            if ($activeStatus) {
-                $user->update(['status_id' => $activeStatus->id]);
-            }
-        });
+        app(\App\Services\AccountManagement::class)->restore(auth()->user(), (int) $user->id);
 
         $name = $user->librarian ? trim("{$user->librarian->first_name} {$user->librarian->last_name}") : $user->username;
         $this->dispatch('toast', message: "Librarian account for {$name} has been restored and set to Active.", type: 'success');
@@ -304,15 +286,7 @@ class LibrarianTable extends Component
         $name = $this->selectedLibrarianName ?: ($user->librarian ? trim("{$user->librarian->first_name} {$user->librarian->last_name}") : $user->username);
         $userId = $user->id;
 
-        DB::transaction(function () use ($user) {
-            $inactiveStatus = AccountStatus::where('status_name', 'Inactive')->first();
-            if ($inactiveStatus) {
-                $user->update(['status_id' => $inactiveStatus->id]);
-            }
-
-            $user->librarian?->delete();
-            $user->delete();
-        });
+        app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $user->id);
 
         $this->closeDeleteModal();
         $this->clearSelection();
@@ -347,12 +321,7 @@ class LibrarianTable extends Component
                     continue;
                 }
 
-                if ($inactiveStatus) {
-                    $account->update(['status_id' => $inactiveStatus->id]);
-                }
-
-                $account->librarian?->delete();
-                $account->delete();
+                app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $account->id);
                 $deletedIds[] = $account->id;
             }
 
@@ -420,13 +389,7 @@ class LibrarianTable extends Component
 
             foreach ($accounts as $account) {
                 if ($account->trashed() || ($account->librarian && $account->librarian->trashed())) {
-                    $account->restore();
-                    if ($account->librarian && $account->librarian->trashed()) {
-                        $account->librarian->restore();
-                    }
-                    if ($activeStatus) {
-                        $account->update(['status_id' => $activeStatus->id]);
-                    }
+                    app(\App\Services\AccountManagement::class)->restore(auth()->user(), (int) $account->id);
                     $restoredCount++;
                 }
             }

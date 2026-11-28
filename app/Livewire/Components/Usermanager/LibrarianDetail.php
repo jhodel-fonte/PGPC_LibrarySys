@@ -5,13 +5,17 @@ namespace App\Livewire\Components\Usermanager;
 use App\Models\Account;
 use App\Models\AccountStatus;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use App\Services\AccountManagement;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class LibrarianDetail extends Component
 {
+    #[Locked]
     public int|string|null $userId = null;
     public string $activeTab = 'personal'; // 'personal', 'account'
+    #[Locked]
     public bool $isProfile = false;
 
     // Status management modal
@@ -58,16 +62,7 @@ class LibrarianDetail extends Component
     #[Computed]
     public function user()
     {
-        return Account::withTrashed()->with([
-            'role',
-            'status',
-            'librarian' => fn($q) => $q->withTrashed()->with([
-                'issuedTransactions',
-                'receivedTransactions',
-                'receivedPayments',
-            ]),
-            'permissions',
-        ])->find($this->userId);
+        return app(\App\Queries\AccountProfiles::class)->librarian(auth()->user(), isset($this->userId) ? (int) $this->userId : null);
     }
 
     #[Computed]
@@ -262,53 +257,24 @@ class LibrarianDetail extends Component
 
     public function updateStatus(): void
     {
-        $this->validate([
-            'selectedStatusId' => 'required|exists:account_statuses,id',
-        ]);
-
-        $account = Account::findOrFail($this->userId);
-        $oldStatus = $account->status?->status_name ?? 'Unknown';
-        $account->update(['status_id' => $this->selectedStatusId]);
-
-        $newStatus = AccountStatus::find($this->selectedStatusId)?->status_name ?? 'Updated';
-
+        $this->validate(['selectedStatusId' => 'required|integer|exists:account_statuses,id']);
+        app(AccountManagement::class)->setStatus(auth()->user(), (int) $this->userId, $this->selectedStatusId);
         $this->showStatusModal = false;
         unset($this->user);
-
-        $this->dispatch('toast', message: "Account status updated from {$oldStatus} to {$newStatus}.", type: 'success');
+        $this->dispatch('toast', message: 'Account status updated.', type: 'success');
     }
 
     public function toggleEmailVerification(): void
     {
-        $account = Account::findOrFail($this->userId);
-        $newVerified = !$account->is_email_verified;
-
-        $account->update([
-            'is_email_verified' => $newVerified,
-            'email_verified_at' => $newVerified ? now() : null,
-        ]);
-
+        app(AccountManagement::class)->toggleEmailVerification(auth()->user(), (int) $this->userId);
         unset($this->user);
-        $statusStr = $newVerified ? 'Verified' : 'Unverified';
-        $this->dispatch('toast', message: "Email status marked as {$statusStr}.", type: 'success');
+        $this->dispatch('toast', message: 'Email verification updated.', type: 'success');
     }
 
     public function sendPasswordReset(): void
     {
-        $account = $this->user;
-
-        if (!$account || empty($account->email)) {
-            $this->dispatch('toast', message: 'Cannot send password reset: User has no valid email address.', type: 'error');
-            return;
-        }
-
-        try {
-            $token = app('auth.password.broker')->createToken($account);
-            $account->sendPasswordResetNotification($token);
-            $this->dispatch('toast', message: "Password reset instructions sent to {$account->email}.", type: 'success');
-        } catch (\Throwable $e) {
-            $this->dispatch('toast', message: 'Failed to send password reset email: ' . $e->getMessage(), type: 'error');
-        }
+        app(AccountManagement::class)->sendPasswordReset(auth()->user(), (int) $this->userId);
+        $this->dispatch('toast', message: 'Password reset instructions sent.', type: 'success');
     }
 
     public function openDisableModal(): void
@@ -323,51 +289,18 @@ class LibrarianDetail extends Component
 
     public function disableAccount(): void
     {
-        $user = $this->user;
-        if (!$user) {
-            $this->dispatch('toast', message: 'User account not found.', type: 'error');
-            $this->showDisableModal = false;
+        try {
+            app(AccountManagement::class)->delete(auth()->user(), (int) $this->userId);
+        } catch (\DomainException $e) {
+            $this->dispatch('toast', message: $e->getMessage(), type: 'error');
             return;
         }
-
-        if (auth()->check()) {
-            $authUser = auth()->user();
-            if ($authUser->id === $user->id) {
-                $this->dispatch('toast', message: 'You cannot disable your own account.', type: 'error');
-                $this->showDisableModal = false;
-                return;
-            }
-
-            if (!\App\Services\EmployeeRoleService::canManageLibrarians($authUser)) {
-                abort(403, 'Unauthorized action. You do not have permission to disable librarian accounts.');
-            }
-        }
-
-        // 1. Soft-delete the associated librarian profile record if present
-        if ($user->librarian) {
-            $user->librarian->delete();
-        }
-
-        // 2. Set status to Inactive if available
-        $inactiveStatus = AccountStatus::where('status_name', 'Inactive')->first();
-        if ($inactiveStatus) {
-            $user->update(['status_id' => $inactiveStatus->id]);
-        }
-
-        // 3. Soft-delete the account record
-        $userId = $user->id;
-        $user->delete();
-
         $this->showDisableModal = false;
+        $this->showDeleteModal = false;
         unset($this->user);
-
-        $this->dispatch('toast', [
-            'message' => 'Librarian account has been disabled (soft-deleted). Login access is suspended.',
-            'type' => 'success',
-            'undoEvent' => 'undo-disable-librarian',
-            'undoPayload' => ['userId' => $userId],
-            'duration' => 10000,
-        ]);
+        $this->dispatch('toast', message: 'Account disabled.', type: 'success');
+        $this->redirect(route(\App\Services\EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
+        $this->skipRender();
     }
 
     #[On('undo-disable-librarian')]
@@ -378,36 +311,9 @@ class LibrarianDetail extends Component
 
     public function enableAccount(): void
     {
-        $user = $this->user;
-        if (!$user) {
-            $this->dispatch('toast', message: 'User account not found.', type: 'error');
-            return;
-        }
-
-        if (auth()->check()) {
-            $authUser = auth()->user();
-            if (!\App\Services\EmployeeRoleService::canManageLibrarians($authUser)) {
-                abort(403, 'Unauthorized action. You do not have permission to enable librarian accounts.');
-            }
-        }
-
-        // 1. Restore the account record
-        $user->restore();
-
-        // 2. Restore the associated librarian profile record if present
-        if ($user->librarian) {
-            $user->librarian->restore();
-        }
-
-        // 3. Set status back to Active
-        $activeStatus = AccountStatus::where('status_name', 'Active')->first();
-        if ($activeStatus) {
-            $user->update(['status_id' => $activeStatus->id]);
-        }
-
+        app(AccountManagement::class)->restore(auth()->user(), (int) $this->userId);
         unset($this->user);
-
-        $this->dispatch('toast', message: 'Librarian account has been successfully enabled and set to Active.', type: 'success');
+        $this->dispatch('toast', message: 'Account restored.', type: 'success');
     }
 
     public function openDeleteModal(): void
@@ -422,54 +328,18 @@ class LibrarianDetail extends Component
 
     public function deleteLibrarian(): void
     {
-        $user = $this->user;
-        if (!$user) {
-            $this->dispatch('toast', message: 'User account not found.', type: 'error');
-            $this->showDeleteModal = false;
+        try {
+            app(AccountManagement::class)->delete(auth()->user(), (int) $this->userId);
+        } catch (\DomainException $e) {
+            $this->dispatch('toast', message: $e->getMessage(), type: 'error');
             return;
         }
-
-        if (auth()->check()) {
-            $authUser = auth()->user();
-            if ($authUser->id === $user->id) {
-                $this->dispatch('toast', message: 'You cannot delete your own account.', type: 'error');
-                $this->showDeleteModal = false;
-                return;
-            }
-
-            if (!\App\Services\EmployeeRoleService::canManageLibrarians($authUser)) {
-                abort(403, 'Unauthorized action. You do not have permission to delete librarian accounts.');
-            }
-        }
-
-        $librarian = $user->librarian;
-        $librarianName = $this->fullName;
-
-        // 1. Soft-delete the associated librarian profile record if present
-        if ($librarian && !$librarian->trashed()) {
-            $librarian->delete();
-        }
-
-        // 2. Set status to Inactive if available
-        $inactiveStatus = AccountStatus::where('status_name', 'Inactive')->first();
-        if ($inactiveStatus) {
-            $user->update(['status_id' => $inactiveStatus->id]);
-        }
-
-        // 3. Soft-delete the account record
-        if (!$user->trashed()) {
-            $user->delete();
-        }
-
+        $this->showDisableModal = false;
         $this->showDeleteModal = false;
-
-        session()->flash('toast', [
-            'message' => "Librarian account for {$librarianName} has been soft-deleted.",
-            'type' => 'success',
-        ]);
-
-        $prefix = request()->is('librarian*') ? 'librarian.' : 'admin.';
-        $this->redirect(route($prefix . 'user-management', ['type' => 'librarian']), navigate: true);
+        unset($this->user);
+        $this->dispatch('toast', message: 'Account disabled.', type: 'success');
+        $this->redirect(route(\App\Services\EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
+        $this->skipRender();
     }
 
     public function render()

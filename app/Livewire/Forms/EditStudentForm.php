@@ -11,13 +11,16 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
+use Livewire\Attributes\Locked;
 use Livewire\WithFileUploads;
 
 class EditStudentForm extends Component
 {
     use WithFileUploads, SanitizesRequestInput;
 
+    #[Locked]
     public int|string $userId;
+    #[Locked]
     public ?int $studentId = null;
 
     // Personal Information
@@ -244,7 +247,8 @@ class EditStudentForm extends Component
     public function save()
     {
         $account = Account::findOrFail($this->userId);
-        $student = Student::findOrFail($this->studentId);
+        app(\App\Services\AccountManagement::class)->authorize(auth()->user(), $account, 'edit');
+        $student = $account->student()->findOrFail($this->studentId);
 
         $this->authorize('update', $student);
 
@@ -259,7 +263,10 @@ class EditStudentForm extends Component
         }
 
         $disk = config('settings.user_images.disk', 'public');
-        $imagePathToSave = $student->getRawOriginal('image_url');
+        $oldPhoto = $student->getRawOriginal('image_url');
+        $imagePathToSave = $oldPhoto;
+        $newPhoto = null;
+        $committed = false;
 
         try {
             if ($this->photo) {
@@ -271,53 +278,43 @@ class EditStudentForm extends Component
 
                 Storage::disk($disk)->makeDirectory($diskDir);
                 $storedPath = $this->photo->store($diskDir, $disk);
+                if (! $storedPath) throw new \RuntimeException('The photo could not be saved.');
 
                 if ($storedPath) {
-                    $oldRaw = $student->getRawOriginal('image_url');
-                    if ($oldRaw && Storage::disk($disk)->exists($oldRaw)) {
-                        Storage::disk($disk)->delete($oldRaw);
-                    }
                     $imagePathToSave = $storedPath;
+                    $newPhoto = $storedPath;
                 }
             } elseif ($this->removeExistingPhoto) {
-                $oldRaw = $student->getRawOriginal('image_url');
-                if ($oldRaw && Storage::disk($disk)->exists($oldRaw)) {
-                    Storage::disk($disk)->delete($oldRaw);
-                }
                 $imagePathToSave = null;
             }
 
-            DB::transaction(function () use ($account, $student, $imagePathToSave) {
-                $account->update([
-                    'email' => $this->email,
-                ]);
+            app(\App\Services\AccountManagement::class)->updateProfile(auth()->user(), (int) $account->id, [
+                'first_name' => $this->firstName, 'middle_name' => $this->middleName ?: null,
+                'last_name' => $this->lastName, 'contact_num' => $this->contactNum ?: null,
+                'email' => $this->email, 'school_id_number' => $this->schoolIdNumber, 'image_url' => $imagePathToSave,
+                'gender' => $this->gender ?: null, 'date_of_birth' => $this->normalizedDateOfBirth(),
+                'program' => $this->program, 'year_level' => $this->yearLevel,
+                'enrollment_status' => $this->enrollmentStatus ?: null, 'enrollment_year' => $this->enrollmentYear ?: null,
+                'library_status_id' => (int) $this->libraryStatus, 'note' => $this->note ?: null,
+            ], true);
 
-                $student->update([
-                    'school_id_number' => $this->schoolIdNumber,
-                    'first_name' => $this->firstName,
-                    'middle_name' => $this->middleName ?: null,
-                    'last_name' => $this->lastName,
-                    'gender' => $this->gender ?: null,
-                    'contact_num' => $this->contactNum ?: null,
-                    'date_of_birth' => $this->normalizedDateOfBirth(),
-                    'program' => $this->program,
-                    'year_level' => $this->yearLevel,
-                    'enrollment_status' => $this->enrollmentStatus ?: null,
-                    'enrollment_year' => $this->enrollmentYear ?: null,
-                    'library_status_id' => $this->libraryStatus ?: 1,
-                    'note' => $this->note ?: null,
-                    'image_url' => $imagePathToSave,
-                ]);
-            });
+            $committed = true;
+            if ($oldPhoto && $oldPhoto !== $imagePathToSave) {
+                try { if (! Storage::disk($disk)->delete($oldPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
+            }
 
+            $student->refresh();
             $fullName = e(trim("{$student->first_name} {$student->last_name}"));
             session()->flash('status', "Student information for {$fullName} ({$student->school_id_number}) updated successfully.");
 
             $prefix = request()->is('librarian*') ? 'librarian.' : 'admin.';
             return $this->redirect(route($prefix . 'user-details', $account->encrypted_id), navigate: true);
         } catch (\Throwable $e) {
+            if (! $committed && $newPhoto) {
+                try { if (! Storage::disk($disk)->delete($newPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
+            }
             Log::error('Failed to update student: ' . $e->getMessage(), ['exception' => $e]);
-            $this->errorMessage = 'Failed to update student record. ' . $e->getMessage();
+            $this->errorMessage = 'Failed to update student record. Please try again.';
             $this->dispatch('open-modal', title: 'Unable to save changes', message: 'Failed to update student record. Please try again.', type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
         }
     }

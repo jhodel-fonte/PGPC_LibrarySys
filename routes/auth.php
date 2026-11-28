@@ -53,6 +53,13 @@ Route::get('/account/deactivated', function () {
 Route::redirect('/account-deactivated', '/account/deactivated');
 
 Route::middleware('auth')->group(function () {
+    Route::view('/account/verify-email', 'auth.verify-email')->name('verification.notice');
+    Route::post('/account/verify-email', function (\Illuminate\Http\Request $request) {
+        $account = $request->user();
+        abort_unless($account->email, 422, 'Ask the library to update your email address.');
+        if (! $account->hasVerifiedEmail()) $account->sendEmailVerificationNotification();
+        return back()->with('status', 'A verification link has been queued for your email address.');
+    })->middleware('throttle:3,10')->name('verification.send');
     Route::post('/account/password-recovery', function (\Illuminate\Http\Request $request) {
         \Illuminate\Support\Facades\Auth::guard('web')->logout();
         $request->session()->invalidate();

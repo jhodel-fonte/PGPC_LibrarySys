@@ -172,6 +172,7 @@ class PersonalRecommendationsTest extends TestCase
         $viewed = $this->catalogBook('1111111111', 'Viewed');
         $recommended = $this->catalogBook('2222222222', 'Recommended title');
         $other = $this->catalogBook('3333333333', 'Different title');
+        Book::where('accession_number', (string) $recommended->id)->update(['accession_number' => 'SEEDED-COLLISION-'.$recommended->id]);
         $other->books()->first()->update(['accession_number' => (string) $recommended->id]);
         Http::fake(['*' => Http::response(['recommendations' => [['isbn' => $recommended->isbn]]])]);
 

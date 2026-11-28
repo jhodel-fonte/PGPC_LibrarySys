@@ -292,7 +292,8 @@ class AdminDashboard extends Component
 
             $this->dispatch('toast', message: 'Reservation #' . $id . ' approved successfully. The copy is reserved for student pickup.', type: 'success');
         } catch (\Throwable $e) {
-            $this->dispatch('toast', message: 'Failed to approve reservation: ' . $e->getMessage(), type: 'error');
+            if (! $e instanceof \DomainException) report($e);
+            $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The reservation could not be approved. Please try again.', type: 'error');
         }
     }
 
@@ -319,51 +320,13 @@ class AdminDashboard extends Component
     public function confirmCancelReservation(): void
     {
         abort_unless(\App\Services\EmployeeRoleService::can('manage_circulation'), 403);
-
-        if (!$this->cancelReservationId) {
-            return;
-        }
-
+        if (! $this->cancelReservationId) return;
         try {
-            \App\Services\AuditTrail::transaction('Reservation cancelled', function () {
-                $reservation = BookReservation::lockForUpdate()->findOrFail($this->cancelReservationId);
-                if (! in_array((int) $reservation->reservation_status_id, [1, 2], true)) {
-                    throw new \RuntimeException('Only active reservations can be cancelled.');
-                }
-
-                $reasonText = trim($this->cancelReason) !== ''
-                    ? 'Reason: ' . trim($this->cancelReason)
-                    : 'Cancelled by library staff';
-
-                $currentComment = $reservation->comment ? $reservation->comment . ' | ' : '';
-
-                $reservation->update([
-                    'reservation_status_id' => 4, // Cancelled
-                    'cancelled_date' => now(),
-                    'comment' => $currentComment . $reasonText,
-                ]);
-
-                // Release physical copy back to available if no other approved reservation holds it
-                if ($reservation->book) {
-                    $hasOtherActive = BookReservation::where('book_id', $reservation->book_id)
-                        ->where('id', '!=', $reservation->id)
-                        ->whereIn('reservation_status_id', [1, 2])
-                        ->exists();
-
-                    if (!$hasOtherActive && $reservation->book->status === 'reserved') {
-                        $reservation->book->update(['status' => 'available']);
-                    }
-                }
-            });
-
-            app(\App\Services\ReservationNotificationService::class)->statusChanged(
-                BookReservation::findOrFail($this->cancelReservationId)
-            );
-
+            app(\App\Services\ReservationService::class)->cancel(auth()->user(), $this->cancelReservationId, $this->cancelReason);
             $this->closeCancelModal();
-            $this->dispatch('toast', message: 'Reservation has been cancelled and the book copy released.', type: 'info');
-        } catch (\Throwable $e) {
-            $this->dispatch('toast', message: 'Failed to cancel reservation: ' . $e->getMessage(), type: 'error');
+            $this->dispatch('toast', message: 'Reservation cancelled.', type: 'info');
+        } catch (\DomainException $e) {
+            $this->dispatch('toast', message: $e->getMessage(), type: 'error');
         }
     }
 
@@ -388,24 +351,11 @@ class AdminDashboard extends Component
      */
     public function extendPickup(int $id): void
     {
-        abort_unless(\App\Services\EmployeeRoleService::can('manage_circulation'), 403);
-
         try {
-            $reservation = BookReservation::with('book.bookDetail.bookData')->findOrFail($id);
-            if ((int) $reservation->reservation_status_id !== 2 || ! $reservation->book?->bookDetail?->bookData) {
-                throw new \RuntimeException('This reservation is no longer available to extend.');
-            }
-            $newDue = Carbon::parse($reservation->due_date)->addDays(3);
-            $reservation->update([
-                'due_date' => $newDue,
-                'comment' => trim(($reservation->comment ?? '') . ' [Pickup deadline extended by staff]'),
-            ]);
-
-            app(\App\Services\ReservationNotificationService::class)->pickupDeadlineExtended($reservation);
-
-            $this->dispatch('toast', message: 'Pickup deadline extended to ' . $newDue->format('M d, Y') . '.', type: 'success');
-        } catch (\Throwable $e) {
-            $this->dispatch('toast', message: 'Failed to extend deadline: ' . $e->getMessage(), type: 'error');
+            $reservation = app(\App\Services\ReservationService::class)->extend(auth()->user(), $id);
+            $this->dispatch('toast', message: 'Pickup deadline extended to '.$reservation->due_date->format('M d, Y').'.', type: 'success');
+        } catch (\DomainException $e) {
+            $this->dispatch('toast', message: $e->getMessage(), type: 'error');
         }
     }
 
@@ -493,59 +443,16 @@ class AdminDashboard extends Component
 
         try {
             $detailId = Book::whereKey($this->createSelectedBookId)->value('book_detail_id');
-            app(\App\Services\ReservationWaitlistService::class)->allocate($detailId);
-            $reservation = \App\Services\AuditTrail::transaction('Reservation created', function () {
-                $detailId = Book::whereKey($this->createSelectedBookId)->value('book_detail_id');
-                $detail = \App\Models\BookDetail::lockForUpdate()->findOrFail($detailId);
-                if ($detail->periodicalIssue && ! $detail->periodicalIssue->borrowable) {
-                    throw new \RuntimeException('This issue is for library use only.');
-                }
-                if (app(\App\Services\ReservationWaitlistService::class)->hasEligibleWaiter($detailId)) {
-                    throw new \RuntimeException('Copies are reserved for people already on the waitlist.');
-                }
-                $book = Book::lockForUpdate()->findOrFail($this->createSelectedBookId);
-                if ($book->status !== 'available') {
-                    throw new \RuntimeException('Selected book copy is no longer available.');
-                }
-
-                $student = Student::lockForUpdate()->findOrFail($this->createSelectedStudentId);
-                if ($student->account?->reservations_blocked) {
-                    throw new \RuntimeException('This account cannot place reservations.');
-                }
-                if (BookReservation::where('student_id', $student->id)->whereIn('reservation_status_id', [1, 2])->count() >= 3) {
-                    throw new \RuntimeException('This student has reached the maximum limit of 3 active reservations.');
-                }
-                if (! \App\Services\ReservationSettings::hasCapacity($student->id)) {
-                    throw new \RuntimeException('The student has overdue books or has reached the combined loan and reservation limit.');
-                }
-
-                $reservation = BookReservation::create([
-                    'book_id' => $book->id,
-                    'student_id' => $student->id,
-                    'account_id' => $student->account_id,
-                    'reservation_status_id' => 2, // Pre-approved when created by staff
-                    'reservation_date' => now(),
-                    'approved_date' => now(),
-                    'due_date' => \App\Services\ReservationSettings::deadline($this->createPickupDays),
-                    'comment' => 'Staff reservation. Note: ' . (trim($this->createNotes) ?: 'None'),
-                ]);
-
-                $book->update(['status' => 'reserved']);
-
-                app(\App\Services\ReservationNotificationService::class)->notifyStaff($reservation, auth()->id());
-                return $reservation;
-            });
-
-            try {
-                app(\App\Services\ReservationNotificationService::class)->created($reservation);
-            } catch (\Throwable $e) {
-                report($e);
-            }
+            $reservation = app(\App\Services\ReservationService::class)->create(
+                auth()->user(), (int) $this->createSelectedStudentId, (int) $detailId, $this->createSelectedBookId,
+                now('Asia/Manila')->addDays($this->createPickupDays)->toDateString(), $this->createNotes, true
+            );
 
             $this->closeCreateModal();
             $this->dispatch('toast', message: 'Manual reservation placed and pre-approved successfully!', type: 'success');
         } catch (\Throwable $e) {
-            $this->dispatch('toast', message: 'Failed to create reservation: ' . $e->getMessage(), type: 'error');
+            if (! $e instanceof \DomainException) report($e);
+            $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The reservation could not be created. Please try again.', type: 'error');
         }
     }
 
