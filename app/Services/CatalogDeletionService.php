@@ -2,16 +2,27 @@
 
 namespace App\Services;
 
+use App\Models\Account;
 use App\Models\Book;
 use App\Models\BookDetail;
 use App\Models\BookReservation;
 use App\Models\BorrowingTransaction;
 use App\Models\ReservationWaitlist;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 
 class CatalogDeletionService
 {
-    public function inspect(string $type, array $ids): array
+    public function inspect(?Account $actor, string $type, array $ids): array
+    {
+        return AuditTrail::forActor($actor, function () use ($actor, $type, $ids) {
+            $this->authorize($actor, $type, $ids);
+
+            return $this->performInspect($type, $ids);
+        }, 'catalog.inspect');
+    }
+
+    private function performInspect(string $type, array $ids): array
     {
         $ids = $this->expandPeriodicalTitles($type, $ids);
         $copies = in_array($type, ['title', 'issue'], true)
@@ -30,10 +41,18 @@ class CatalogDeletionService
             'requires_confirmation' => $loanRecords > 0 || $reservationRecords > 0 || $waitlist > 0 || $other > 0];
     }
 
-    public function delete(string $type, array $ids, bool $confirmed): void
+    public function delete(?Account $actor, string $type, array $ids, bool $confirmed): void
+    {
+        AuditTrail::forActor($actor, function () use ($actor, $type, $ids, $confirmed) {
+            $this->authorize($actor, $type, $ids);
+            $this->performDelete($type, $ids, $confirmed);
+        }, 'catalog.delete');
+    }
+
+    private function performDelete(string $type, array $ids, bool $confirmed): void
     {
         $ids = $this->expandPeriodicalTitles($type, $ids);
-        $cancelledReservations = \App\Services\AuditTrail::transaction('Catalog entries deleted', function () use ($type, $ids, $confirmed) {
+        $cancelledReservations = AuditTrail::transaction('Catalog entries deleted', function () use ($type, $ids, $confirmed) {
             if (in_array($type, ['title', 'issue'], true)) {
                 $details = BookDetail::whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
                 if ($details->count() !== count($ids)) {
@@ -48,7 +67,7 @@ class CatalogDeletionService
                     throw new \RuntimeException('A selected copy is no longer available.');
                 }
             }
-            if ($this->inspect($type, $ids)['requires_confirmation'] && ! $confirmed) {
+            if ($this->performInspect($type, $ids)['requires_confirmation'] && ! $confirmed) {
                 throw new \RuntimeException('The records have changed. Type DELETE to confirm.');
             }
 
@@ -58,7 +77,7 @@ class CatalogDeletionService
                 $reservation->update([
                     'reservation_status_id' => 4,
                     'cancelled_date' => now(),
-                    'comment' => trim(($reservation->comment ?? '') . ' [Auto-cancelled: Copy deleted]'),
+                    'comment' => trim(($reservation->comment ?? '').' [Auto-cancelled: Copy deleted]'),
                 ]);
             });
 
@@ -80,18 +99,36 @@ class CatalogDeletionService
                         ->update(['status' => 'unavailable']);
                 }
             }
+
             return $reservations;
         }, 3);
         foreach ($cancelledReservations as $reservation) {
             app(ReservationNotificationService::class)->statusChanged($reservation);
         }
     }
+
     private function expandPeriodicalTitles(string $type, array $ids): array
     {
         if ($type !== 'title') {
             return $ids;
         }
         $titleIds = BookDetail::whereIn('id', $ids)->whereIn('catalog_kind', ['magazine', 'journal'])->pluck('book_data_id');
+
         return array_values(array_unique(array_merge($ids, BookDetail::whereIn('book_data_id', $titleIds)->whereIn('catalog_kind', ['magazine', 'journal'])->pluck('id')->all())));
+    }
+
+    private function authorize(?Account $actor, string $type, array $ids): void
+    {
+        abort_unless($actor && ! $actor->isDeactivated() && $actor->can('delete', Book::class), 403);
+        Validator::make(compact('type', 'ids'), ['type' => 'required|in:copy,issue,title', 'ids' => 'required|array|min:1|max:100', 'ids.*' => 'required|integer|min:1|distinct'])->validate();
+    }
+
+    public function label(?Account $actor, string $type, array $ids): string
+    {
+        $this->authorize($actor, $type, $ids);
+
+        return in_array($type, ['title', 'issue'], true)
+            ? (BookDetail::with('bookData')->find($ids[0])?->bookData?->book_title ?? 'Selected title')
+            : (Book::find($ids[0])?->accession_number ?? 'Selected copy');
     }
 }

@@ -8,11 +8,13 @@ use App\Models\Account;
 use App\Models\CatalogImport;
 use App\Notifications\CatalogImportCompletedNotification;
 use App\Services\CatalogSpreadsheetImportService;
+use App\Services\EmployeeRoleService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -44,10 +46,11 @@ class ProcessCatalogImportJob implements ShouldQueue
     public function handle(CatalogSpreadsheetImportService $service): void
     {
         $import = CatalogImport::find($this->catalogImportId);
-        if (!$import) {
+        if (! $import) {
             Log::warning('[ProcessCatalogImportJob] CatalogImport record not found.', [
                 'import_id' => $this->catalogImportId,
             ]);
+
             return;
         }
 
@@ -55,6 +58,7 @@ class ProcessCatalogImportJob implements ShouldQueue
             Log::info('[ProcessCatalogImportJob] CatalogImport is no longer waiting to run.', [
                 'import_id' => $this->catalogImportId,
             ]);
+
             return;
         }
 
@@ -71,8 +75,8 @@ class ProcessCatalogImportJob implements ShouldQueue
             try {
                 // A fatal error can leave the current row transaction open.
                 // Roll it back before recording the batch failure.
-                while (\Illuminate\Support\Facades\DB::transactionLevel() > 0) {
-                    \Illuminate\Support\Facades\DB::rollBack();
+                while (DB::transactionLevel() > 0) {
+                    DB::rollBack();
                 }
                 $this->markFailed(new \RuntimeException($error['message']));
             } catch (Throwable $exception) {
@@ -87,14 +91,14 @@ class ProcessCatalogImportJob implements ShouldQueue
                 'user_id' => $this->userId,
             ]);
 
-            $result = $service->commit($import);
+            $actor = Account::findOrFail($import->uploaded_by);
+            $result = $service->commit($actor, $import);
 
             if ($result->status === 'cancelled') {
                 return;
             }
 
             if ($result->status === 'importing') {
-                self::dispatch($this->catalogImportId, $this->userId, $this->actionUrl)->onConnection('database');
                 return;
             }
 
@@ -118,7 +122,7 @@ class ProcessCatalogImportJob implements ShouldQueue
                 $user = Account::find($this->userId);
                 if ($user) {
                     $fileName = $result->source_file_name ?? 'Catalog File';
-                    $actionUrl = $this->actionUrl ?? route(\App\Services\EmployeeRoleService::getRoutePrefix($user) . 'book-management.index');
+                    $actionUrl = $this->actionUrl ?? route(EmployeeRoleService::getRoutePrefix($user).'book-management.index');
 
                     $user->notify(new CatalogImportCompletedNotification(
                         importedCount: (int) $result->imported_rows,

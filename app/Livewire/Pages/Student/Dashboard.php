@@ -2,8 +2,8 @@
 
 namespace App\Livewire\Pages\Student;
 
-use App\Models\BorrowingTransaction;
-use App\Models\Fine;
+use App\Queries\StudentDashboardQuery;
+use App\Services\QrCodeServices;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -22,59 +22,13 @@ class Dashboard extends Component
         $qrCodeSvg = null;
         if ($studentIdValue) {
             try {
-                $qrCodeSvg = \App\Services\QrCodeServices::svg($studentIdValue);
+                $qrCodeSvg = QrCodeServices::svg($studentIdValue);
             } catch (\Throwable $e) {
                 $qrCodeSvg = null;
             }
         }
 
-        // Active loans (books currently checked out: return_date is null)
-        $activeLoans = $studentId
-            ? BorrowingTransaction::with([
-                    'book.bookDetail.bookData.authors',
-                    'issuedCondition',
-                    'borrowType',
-                ])
-                ->where('school_id', $studentId)
-                ->whereNull('return_date')->whereNull('lost_at')
-                ->orderBy('due_date', 'asc')
-                ->get()
-            : collect();
-
-        // Count metrics
-        $activeCount = $activeLoans->count();
-        $overdueLoans = $activeLoans->filter(fn ($loan) => $loan->due_date && $loan->due_date->isPast());
-        $overdueCount = $overdueLoans->count();
-
-        $totalBorrowed = $studentId
-            ? BorrowingTransaction::where('school_id', $studentId)->count()
-            : 0;
-
-        $unpaidFines = $studentId
-            ? (float) Fine::where('student_id', $studentId)
-                ->where('fine_status', 'unpaid')
-                ->sum('amount')
-            : 0.00;
-
-        // Recent borrowing history (last 5 returned transactions)
-        $recentTransactions = $studentId
-            ? BorrowingTransaction::with([
-                    'book.bookDetail.bookData.authors',
-                    'returnCondition',
-                    'borrowType',
-                ])
-                ->where('school_id', $studentId)
-                ->whereNotNull('return_date')
-                ->orderBy('return_date', 'desc')
-                ->take(5)
-                ->get()
-            : collect();
-
-        $activeReservationsCount = $studentId
-            ? \App\Models\BookReservation::where('student_id', $studentId)
-                ->whereIn('reservation_status_id', [1, 2])
-                ->count()
-            : 0;
+        extract(app(StudentDashboardQuery::class)->forActor($user));
 
         return view('livewire.pages.student.dashboard', [
             'user' => $user,

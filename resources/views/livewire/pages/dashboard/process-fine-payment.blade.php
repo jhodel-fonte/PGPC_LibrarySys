@@ -22,7 +22,7 @@
                 @empty <li class="p-4 text-sm text-slate-600">No students found.</li> @endforelse
                 </ul>
             @endif
-            @if($student)<p class="mt-4 text-sm"><strong>{{ $student->first_name }} {{ $student->last_name }}</strong> &middot; {{ $student->school_id_number }} &middot; {{ $fines->count() }} unpaid returned-item {{ Str::plural('fine', $fines->count()) }}</p>@endif
+            @if($student)<p class="mt-4 text-sm"><strong>{{ $student->first_name }} {{ $student->last_name }}</strong> &middot; {{ $student->school_id_number }} &middot; {{ $fineCount }} unpaid returned-item {{ Str::plural('fine', $fineCount) }}</p>@endif
             </div>
         </section>
         @if($student)
@@ -38,6 +38,7 @@
             @empty
                 <p class="mt-3 text-sm text-slate-600">This student has no unreturned books.</p>
             @endforelse
+            {{ $activeLoans->links() }}
         </section>
         @endif
         <section class="border-t border-slate-200 px-5 py-6 sm:px-8">
@@ -53,6 +54,7 @@
                 </label>
                 @endforeach
             </div>@endif
+            @if($student){{ $fines->links() }}@endif
             @error('fineId')<p role="alert" class="mt-2 text-sm text-red-700">{{ $message }}</p>@enderror
         </section>
         <section class="border-t border-slate-200 px-5 py-6 sm:px-8">

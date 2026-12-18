@@ -3,6 +3,8 @@
 namespace App\Livewire\Pages\Dashboard;
 
 use App\Models\MlEvaluationRun;
+use App\Queries\EvaluationHistoryQuery;
+use App\Services\EmployeeRoleService;
 use App\Services\RecommendationService;
 use Illuminate\Support\Carbon;
 use Livewire\Attributes\Layout;
@@ -32,12 +34,12 @@ class AiAnalytics extends Component
 
     public function mount(): void
     {
-        abort_unless(\App\Services\EmployeeRoleService::canViewReports(), 403);
+        abort_unless(EmployeeRoleService::canViewReports(), 403);
     }
 
     public function refreshEvaluation(): void
     {
-        abort_unless(\App\Services\EmployeeRoleService::canViewReports(), 403);
+        abort_unless(EmployeeRoleService::canViewReports(), 403);
 
         $service = app(RecommendationService::class);
         $service->clearEvaluationCache();
@@ -51,11 +53,8 @@ class AiAnalytics extends Component
         // Fetching also saves a new snapshot to the history when the values change.
         $evaluation = app(RecommendationService::class)->evaluation();
 
-        $recentRuns = MlEvaluationRun::query()
-            ->latest('evaluated_at')
-            ->latest('id')
-            ->limit(self::TREND_POINTS)
-            ->get();
+        $history = app(EvaluationHistoryQuery::class)->forActor(auth()->user());
+        $recentRuns = $history['recent'];
 
         $latestRun = $recentRuns->first();
         $previousRun = $recentRuns->get(1);
@@ -136,7 +135,7 @@ class AiAnalytics extends Component
             'metrics' => $metrics,
             'metricColumns' => MlEvaluationRun::METRICS,
             'evaluationTrend' => $evaluationTrend,
-            'history' => MlEvaluationRun::query()->latest('evaluated_at')->latest('id')->cursorPaginate(10, ['*'], 'page'),
+            'history' => $history['page'],
         ]);
     }
 

@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-14",
+  "timezone": "Asia/Manila",
+  "phpunit": {
+    "tool": "phpunit",
+    "result": "passed",
+    "tests": 359,
+    "passed": 359,
+    "assertions": 1486,
+    "duration_ms": 308584
+  },
+  "syntax": {
+    "checked": 629,
+    "failures": []
+  },
+  "employee_login": {
+    "result": "passed",
+    "memory_limit": "256M",
+    "tests": 1,
+    "assertions": 3
+  },
+  "notes": [
+    "Isolated SQLite with fake transports; no production database used.",
+    "PostgreSQL checks and synthetic execution plan are recorded separately.",
+    "CI workflow added; GitHub-hosted execution has not been run in this workspace."
+  ]
+}

@@ -3,10 +3,11 @@
 namespace App\Livewire\Components\Usermanager;
 
 use App\Models\Account;
-use App\Models\AccountStatus;
+use App\Queries\AccountProfiles;
+use App\Services\AccountManagement;
+use App\Services\EmployeeRoleService;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
-use App\Services\AccountManagement;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
@@ -14,25 +15,35 @@ class LibrarianDetail extends Component
 {
     #[Locked]
     public int|string|null $userId = null;
+
     public string $activeTab = 'personal'; // 'personal', 'account'
+
     #[Locked]
     public bool $isProfile = false;
 
     // Status management modal
     public bool $showStatusModal = false;
+
     public ?int $selectedStatusId = null;
 
     // Delete & Disable modals
     public bool $showDeleteModal = false;
+
     public bool $showDisableModal = false;
 
     // Edit profile modal
     public bool $showEditModal = false;
+
     public string $editFirstName = '';
+
     public string $editMiddleName = '';
+
     public string $editLastName = '';
+
     public string $editEmail = '';
+
     public string $editContact = '';
+
     public string $editSchoolId = '';
 
     public function mount($userId = null, $isProfile = false): void
@@ -45,7 +56,7 @@ class LibrarianDetail extends Component
         $user = $this->user;
 
         if ($user) {
-            if (($user->trashed() || $user->librarian?->trashed()) && !\App\Services\EmployeeRoleService::isAdmin()) {
+            if (($user->trashed() || $user->librarian?->trashed()) && ! EmployeeRoleService::isAdmin()) {
                 abort(404);
             }
             $this->selectedStatusId = $user->status_id;
@@ -62,7 +73,7 @@ class LibrarianDetail extends Component
     #[Computed]
     public function user()
     {
-        return app(\App\Queries\AccountProfiles::class)->librarian(auth()->user(), isset($this->userId) ? (int) $this->userId : null);
+        return app(AccountProfiles::class)->librarian(auth()->user(), isset($this->userId) ? (int) $this->userId : null);
     }
 
     #[Computed]
@@ -77,8 +88,10 @@ class LibrarianDetail extends Component
         $librarian = $this->librarian;
         if ($librarian) {
             $parts = array_filter([$librarian->first_name, $librarian->middle_name, $librarian->last_name]);
+
             return implode(' ', $parts);
         }
+
         return $this->user->username ?? 'N/A';
     }
 
@@ -86,8 +99,9 @@ class LibrarianDetail extends Component
     public function initials(): string
     {
         $name = $this->fullName;
+
         return collect(explode(' ', $name))
-            ->map(fn($n) => substr($n, 0, 1))
+            ->map(fn ($n) => substr($n, 0, 1))
             ->take(2)
             ->join('');
     }
@@ -95,7 +109,7 @@ class LibrarianDetail extends Component
     #[Computed]
     public function statuses()
     {
-        return AccountStatus::orderBy('id')->get();
+        return app(AccountProfiles::class)->statuses(auth()->user());
     }
 
     #[Computed]
@@ -103,7 +117,7 @@ class LibrarianDetail extends Component
     {
         $user = $this->user;
         $isHead = $user?->role?->name === 'Head Librarian';
-        $defaultPerms = config('settings.librarian_role_permission.' . ($isHead ? 'librarian_head' : 'librarian'), []);
+        $defaultPerms = config('settings.librarian_role_permission.'.($isHead ? 'librarian_head' : 'librarian'), []);
 
         $catalog = [
             // Administration
@@ -257,7 +271,7 @@ class LibrarianDetail extends Component
 
     public function updateStatus(): void
     {
-        $this->validate(['selectedStatusId' => 'required|integer|exists:account_statuses,id']);
+        $this->validate(['selectedStatusId' => 'required|integer|min:1']);
         app(AccountManagement::class)->setStatus(auth()->user(), (int) $this->userId, $this->selectedStatusId);
         $this->showStatusModal = false;
         unset($this->user);
@@ -293,13 +307,14 @@ class LibrarianDetail extends Component
             app(AccountManagement::class)->delete(auth()->user(), (int) $this->userId);
         } catch (\DomainException $e) {
             $this->dispatch('toast', message: $e->getMessage(), type: 'error');
+
             return;
         }
         $this->showDisableModal = false;
         $this->showDeleteModal = false;
         unset($this->user);
         $this->dispatch('toast', message: 'Account disabled.', type: 'success');
-        $this->redirect(route(\App\Services\EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
+        $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
         $this->skipRender();
     }
 
@@ -332,13 +347,14 @@ class LibrarianDetail extends Component
             app(AccountManagement::class)->delete(auth()->user(), (int) $this->userId);
         } catch (\DomainException $e) {
             $this->dispatch('toast', message: $e->getMessage(), type: 'error');
+
             return;
         }
         $this->showDisableModal = false;
         $this->showDeleteModal = false;
         unset($this->user);
         $this->dispatch('toast', message: 'Account disabled.', type: 'success');
-        $this->redirect(route(\App\Services\EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
+        $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
         $this->skipRender();
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Components\BookManager;
 
+use App\Services\CatalogCoverStorage;
 use Livewire\Attributes\Modelable;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -18,17 +19,7 @@ class UploadBookCoverImage extends Component
      */
     public function updatedCoverImage(): void
     {
-        $maxSetting = config('settings.book_covers.max_size', config('settings.coverFile_max_size', '5MB'));
-        $maxKb = $this->parseSizeToKilobytes($maxSetting);
-        $coverType = config('settings.book_covers.allowed_types', config('settings.coverFile_types', 'png,jpg,jpeg,webp'));
-        $coverType = str_replace(',', '|', $coverType);
-
-        $this->validate([
-            'coverImage' => 'nullable|image|max:' . $maxKb . '|mimes:' . $coverType,
-        ], [
-            'coverImage.image' => 'The file must be a valid image (PNG, JPG, JPEG, WEBP).',
-            'coverImage.max' => 'The cover image size may not exceed ' . $maxSetting . '.',
-        ]);
+        app(CatalogCoverStorage::class)->validateUpload($this->coverImage);
     }
 
     public function removeCoverImage(): void
@@ -43,7 +34,7 @@ class UploadBookCoverImage extends Component
         if (is_numeric($size)) {
             return (int) $size;
         }
-        $size = strtoupper(trim((string)$size));
+        $size = strtoupper(trim((string) $size));
         if (str_ends_with($size, 'MB')) {
             return (int) rtrim($size, 'MB') * 1024;
         }
@@ -53,6 +44,7 @@ class UploadBookCoverImage extends Component
         if (str_ends_with($size, 'GB')) {
             return (int) rtrim($size, 'GB') * 1024 * 1024;
         }
+
         return 5120;
     }
 
@@ -61,4 +53,3 @@ class UploadBookCoverImage extends Component
         return view('livewire.components.book-manager.upload-book-cover-image');
     }
 }
-

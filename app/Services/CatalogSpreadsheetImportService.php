@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Jobs\ProcessCatalogImportJob;
+use App\Models\Account;
 use App\Models\Author;
 use App\Models\Book;
 use App\Models\BookCondition;
@@ -15,9 +17,14 @@ use App\Models\Language;
 use App\Models\MaterialType;
 use App\Models\Publisher;
 use App\Models\Subject;
+use Carbon\Carbon;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
 use Throwable;
 
 class CatalogSpreadsheetImportService
@@ -180,7 +187,30 @@ class CatalogSpreadsheetImportService
     /**
      * Inspect and validate uploaded spreadsheet rows without committing to database.
      */
-    public function review(string $path, string $originalName, ?int $userId, array $options = []): CatalogImport
+    public function review(Account $actor, UploadedFile $file, array $options = []): CatalogImport
+    {
+        return AuditTrail::forActor($actor, function () use ($actor, $file, $options) {
+            abort_unless(! $actor->isDeactivated() && $actor->can('create', Book::class), 403);
+            Validator::make(['spreadsheet' => $file], ['spreadsheet' => 'required|file|max:51200|extensions:csv,txt,xlsx,xls'])->validate();
+            $path = $file->store('catalog_imports', 'local');
+            if (! $path) {
+                throw new \RuntimeException('Could not store the spreadsheet.');
+            }
+            try {
+                return AuditTrail::transaction('Catalog import reviewed', function () use ($actor, $file, $path, $options) {
+                    $import = $this->reviewPath(Storage::disk('local')->path($path), $file->getClientOriginalName(), $actor->id, $options);
+                    $import->update(['source_file_path' => $path]);
+
+                    return $import;
+                });
+            } catch (Throwable $exception) {
+                Storage::disk('local')->delete($path);
+                throw $exception;
+            }
+        }, 'catalog_import.review');
+    }
+
+    private function reviewPath(string $path, string $originalName, ?int $userId, array $options = []): CatalogImport
     {
         @set_time_limit(300);
 
@@ -212,7 +242,7 @@ class CatalogSpreadsheetImportService
 
         for ($i = 0; $i < $maxScan; $i++) {
             $candidate = $firstRows[$i];
-            if (!is_array($candidate)) {
+            if (! is_array($candidate)) {
                 continue;
             }
 
@@ -259,14 +289,14 @@ class CatalogSpreadsheetImportService
             }
         }
 
-        if (!$hasValidHeader) {
+        if (! $hasValidHeader) {
             throw new \RuntimeException('No recognizable header row was detected. Please ensure your file includes column names like Title, Author, Accession No, etc.');
         }
 
         // Verify required header: 'title'
         $hasTitle = in_array('title', $headers, true);
         $missing = [];
-        if (!$hasTitle) {
+        if (! $hasTitle) {
             $missing[] = 'title';
         }
 
@@ -309,61 +339,61 @@ class CatalogSpreadsheetImportService
                 $candidateAccessions = $accessionColIndex === false ? [] : array_filter(array_map(fn ($row) => trim((string) ($row[$accessionColIndex] ?? '')), $batch));
                 $existingDbAccessions = $candidateAccessions ? Book::whereIn('accession_number', array_unique($candidateAccessions))->pluck('accession_number')->mapWithKeys(fn ($acc) => [strtolower($acc) => true])->all() : [];
                 foreach ($batch as $row) {
-                $index++;
-                if (!is_array($row)) {
-                    continue;
-                }
-
-                // Skip completely blank rows
-                if (!array_filter($row, fn ($val) => trim((string) $val) !== '')) {
-                    continue;
-                }
-
-                $data = [];
-                foreach ($headers as $column => $header) {
-                    if ($header !== '') {
-                        $data[$header] = trim((string) ($row[$column] ?? ''));
+                    $index++;
+                    if (! is_array($row)) {
+                        continue;
                     }
-                }
 
-                // Apply defaults from options if missing on row
-                if (empty($data['material_type']) && !empty($options['default_material_type'])) {
-                    $data['material_type'] = $options['default_material_type'];
-                }
-                if (empty($data['sublocation']) && !empty($options['default_collection'])) {
-                    $data['sublocation'] = $options['default_collection'];
-                }
+                    // Skip completely blank rows
+                    if (! array_filter($row, fn ($val) => trim((string) $val) !== '')) {
+                        continue;
+                    }
 
-                $errors = $missing
-                    ? ['Missing required column: ' . implode(', ', $missing) . '.']
-                    : $this->validateRow($data, $options, $seenAccessions, $existingDbAccessions, $bestHeaderRowIndex + $index + 1);
+                    $data = [];
+                    foreach ($headers as $column => $header) {
+                        if ($header !== '') {
+                            $data[$header] = trim((string) ($row[$column] ?? ''));
+                        }
+                    }
 
-                $status = empty($errors) ? 'pending' : 'invalid';
-                if ($status === 'pending') {
-                    $validCount++;
-                } else {
-                    $invalidCount++;
-                }
+                    // Apply defaults from options if missing on row
+                    if (empty($data['material_type']) && ! empty($options['default_material_type'])) {
+                        $data['material_type'] = $options['default_material_type'];
+                    }
+                    if (empty($data['sublocation']) && ! empty($options['default_collection'])) {
+                        $data['sublocation'] = $options['default_collection'];
+                    }
 
-                $pendingRows[] = [
-                    'catalog_import_id' => $import->id,
-                    'row_number' => $bestHeaderRowIndex + $index + 1,
-                    'raw_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
-                    'status' => $status,
-                    'errors' => !empty($errors) ? json_encode($errors, JSON_UNESCAPED_UNICODE) : null,
-                    'created_at' => $timestamp,
-                    'updated_at' => $timestamp,
-                ];
-                $totalRows++;
+                    $errors = $missing
+                        ? ['Missing required column: '.implode(', ', $missing).'.']
+                        : $this->validateRow($data, $options, $seenAccessions, $existingDbAccessions, $bestHeaderRowIndex + $index + 1);
 
-                if (count($pendingRows) >= 100) {
-                    CatalogImportRow::insert($pendingRows);
-                    $pendingRows = [];
-                }
+                    $status = empty($errors) ? 'pending' : 'invalid';
+                    if ($status === 'pending') {
+                        $validCount++;
+                    } else {
+                        $invalidCount++;
+                    }
+
+                    $pendingRows[] = [
+                        'catalog_import_id' => $import->id,
+                        'row_number' => $bestHeaderRowIndex + $index + 1,
+                        'raw_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
+                        'status' => $status,
+                        'errors' => ! empty($errors) ? json_encode($errors, JSON_UNESCAPED_UNICODE) : null,
+                        'created_at' => $timestamp,
+                        'updated_at' => $timestamp,
+                    ];
+                    $totalRows++;
+
+                    if (count($pendingRows) >= 100) {
+                        CatalogImportRow::insert($pendingRows);
+                        $pendingRows = [];
+                    }
                 }
             }
 
-            if (!empty($pendingRows)) {
+            if (! empty($pendingRows)) {
                 CatalogImportRow::insert($pendingRows);
             }
 
@@ -410,6 +440,7 @@ class CatalogSpreadsheetImportService
                     if ($value !== null && ! mb_check_encoding($value, 'UTF-8')) {
                         return mb_convert_encoding($value, 'UTF-8', 'Windows-1252');
                     }
+
                     return $value;
                 }, $row);
             }
@@ -448,7 +479,8 @@ class CatalogSpreadsheetImportService
 
         for ($start = 1; $start <= $totalRows; $start += 100) {
             $end = min($start + 99, $totalRows);
-            $reader->setReadFilter(new class($start, $end) implements \PhpOffice\PhpSpreadsheet\Reader\IReadFilter {
+            $reader->setReadFilter(new class($start, $end) implements IReadFilter
+            {
                 public function __construct(private int $start, private int $end) {}
 
                 public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
@@ -479,7 +511,7 @@ class CatalogSpreadsheetImportService
         $available = max(0, (int) (ini_parse_quantity($limit) - memory_get_usage(true) - 24 * 1024 * 1024));
         $expanded = filesize($path);
         if ($extension === 'xlsx' && class_exists(\ZipArchive::class)) {
-            $zip = new \ZipArchive();
+            $zip = new \ZipArchive;
             if ($zip->open($path) === true) {
                 $expanded = 0;
                 for ($i = 0; $i < $zip->numFiles; $i++) {
@@ -500,45 +532,81 @@ class CatalogSpreadsheetImportService
     /**
      * Commit at most 100 pending rows. The job schedules the next batch.
      */
-    public function commit(CatalogImport $import): CatalogImport
+    public function commit(Account $actor, CatalogImport $import): CatalogImport
+    {
+        return AuditTrail::forActor($actor, function () use ($actor, $import) {
+            abort_unless(! $actor->isDeactivated() && $actor->can('create', Book::class) && (int) $import->uploaded_by === (int) $actor->id, 403);
+            if (DB::connection(config('queue.connections.database.connection'))->getName() !== DB::connection()->getName()) {
+                throw new \LogicException('Catalog jobs must use the same database connection.');
+            }
+
+            return $this->commitRows($import, $actor);
+        }, 'catalog_import.commit');
+    }
+
+    private function refreshProgress(int $id, bool $continue = false): void
+    {
+        AuditTrail::transaction('Catalog import progress', function () use ($id, $continue) {
+            $import = CatalogImport::lockForUpdate()->findOrFail($id);
+            $counts = $import->rows()->selectRaw(
+                "SUM(CASE WHEN status = 'imported' THEN 1 ELSE 0 END) AS imported, ".
+                "SUM(CASE WHEN status IN ('failed', 'skipped') THEN 1 ELSE 0 END) AS failed, ".
+                "SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending"
+            )->first();
+            $import->fill(['imported_rows' => (int) $counts->imported, 'failed_rows' => (int) $counts->failed]);
+            if ($import->status === 'importing' && ! $counts->pending) {
+                $import->status = 'completed';
+            }
+            $import->save();
+            if ($continue && $import->status === 'importing' && $counts->pending) {
+                ProcessCatalogImportJob::dispatch($import->id, $import->uploaded_by)->onConnection('database')->beforeCommit();
+            }
+        });
+    }
+
+    private function commitRows(CatalogImport $import, Account $actor): CatalogImport
     {
         @set_time_limit(0);
 
         $options = $import->summary['options'] ?? [];
-        $prefix = $options['accession_prefix'] ?? ('PGPC-' . date('Y') . '-');
+        $prefix = $options['accession_prefix'] ?? ('PGPC-'.date('Y').'-');
         $startNum = (int) ($options['start_accession_number'] ?? 1001);
         $assignedInBatch = [];
-        $context = $import->source_type === 'marc' ? null : $this->createCatalogContext($options);
+        $context = null;
 
         $importedCount = $import->rows()->where('status', 'imported')->count();
         $failedCount = $import->rows()->whereIn('status', ['failed', 'skipped'])->count();
 
         foreach ($import->rows()->where('status', 'pending')->orderBy('id')->limit(100)->get() as $row) {
             try {
-                $processed = \App\Services\AuditTrail::transaction('Catalog entry imported', function () use ($import, $row, $options, $prefix, &$startNum, &$assignedInBatch, &$context): string {
+                $processed = AuditTrail::transaction('Catalog entry imported', function () use ($actor, $import, $row, $options, $prefix, &$startNum, &$assignedInBatch, &$context): string {
                     $currentImport = CatalogImport::whereKey($import->id)->lockForUpdate()->firstOrFail();
                     if ($currentImport->status !== 'importing') {
                         return 'cancelled';
                     }
-                    if ($row->fresh()->status !== 'pending') {
+                    $row = $currentImport->rows()->whereKey($row->id)->lockForUpdate()->firstOrFail();
+                    if ($row->status !== 'pending') {
                         return 'already-processed';
                     }
                     $data = is_array($row->raw_data) ? $row->raw_data : json_decode($row->raw_data, true);
 
                     if ($import->source_type === 'marc') {
-                        $result = app(ExtractMarcData::class)->importRecords([$data], $options);
+                        $result = app(ExtractMarcData::class)->importRecords($actor, [$data], $options);
                         if ($result['failed_count'] > 0) {
                             throw new \RuntimeException(implode(' ', $result['errors']) ?: 'MARC record could not be imported.');
                         }
                         if ($result['skipped_count'] > 0) {
                             $row->update(['status' => 'skipped', 'errors' => ['Duplicate record skipped.']]);
+
                             return 'skipped';
                         }
                         $row->update(['status' => 'imported', 'book_detail_id' => $result['created_ids'][0] ?? null, 'errors' => null]);
+
                         return 'imported';
                     }
 
                     // Auto-generate accession number if blank
+                    $context ??= $this->createCatalogContext($options);
                     if (empty($data['accession_no'])) {
                         $data['accession_no'] = $this->generateUniqueAccessionNumber($prefix, $startNum, $assignedInBatch);
                     }
@@ -554,6 +622,7 @@ class CatalogSpreadsheetImportService
                         'book_id' => $book->id,
                         'errors' => null,
                     ]);
+
                     return 'imported';
                 });
                 if ($processed === 'cancelled') {
@@ -568,27 +637,30 @@ class CatalogSpreadsheetImportService
                     $importedCount++;
                 }
             } catch (Throwable $exception) {
-                $context = $import->source_type === 'marc' ? null : $this->createCatalogContext($options);
-                $row->update([
-                    'status' => 'failed',
-                    'errors' => [$exception->getMessage()],
-                ]);
+                $context = null;
+                $rejected = AuditTrail::transaction('Catalog import row rejected', function () use ($import, $row) {
+                    $header = CatalogImport::lockForUpdate()->findOrFail($import->id);
+                    if ($header->status !== 'importing') {
+                        return false;
+                    }
+                    $current = CatalogImportRow::lockForUpdate()->findOrFail($row->id);
+                    if ($current->status !== 'pending') {
+                        return false;
+                    }
+                    $current->update(['status' => 'failed', 'errors' => ['The row could not be imported. Check its values and duplicate identifiers.']]);
+
+                    return true;
+                });
+                if ($rejected) {
+                    AuditTrail::security('catalog_import.row', 'failed', $actor, ['import_id' => $import->id, 'reason' => 'row_rejected'], 'business');
+                }
+                report($exception);
                 $failedCount++;
             }
 
-            $import->update([
-                'imported_rows' => $importedCount,
-                'failed_rows' => $failedCount,
-            ]);
+            $this->refreshProgress($import->id);
         }
-
-        if (! $import->rows()->where('status', 'pending')->exists()) {
-            CatalogImport::whereKey($import->id)->where('status', 'importing')->update([
-                'status' => 'completed',
-                'imported_rows' => $importedCount,
-                'failed_rows' => $failedCount,
-            ]);
-        }
+        $this->refreshProgress($import->id, true);
 
         return $import->fresh();
     }
@@ -630,20 +702,20 @@ class CatalogSpreadsheetImportService
         }
 
         // 1. Language
-        $langName = !empty($data['language']) ? trim($data['language']) : 'English';
+        $langName = ! empty($data['language']) ? trim($data['language']) : 'English';
         $cleanLang = mb_substr($langName, 0, 100);
         $langKey = mb_strtolower($cleanLang);
-        if (!isset($context['languages'][$langKey])) {
+        if (! isset($context['languages'][$langKey])) {
             $context['languages'][$langKey] = Language::firstOrCreate(['lang' => $cleanLang]);
         }
         $language = $context['languages'][$langKey];
 
         // 2. Publisher
-        $pubName = !empty($data['publisher']) ? trim($data['publisher']) : 'Unknown Publisher';
-        $pubAddress = !empty($data['publisher_address']) ? trim($data['publisher_address']) : null;
+        $pubName = ! empty($data['publisher']) ? trim($data['publisher']) : 'Unknown Publisher';
+        $pubAddress = ! empty($data['publisher_address']) ? trim($data['publisher_address']) : null;
         $cleanPub = mb_substr($pubName, 0, 255);
         $pubKey = mb_strtolower($cleanPub);
-        if (!isset($context['publishers'][$pubKey])) {
+        if (! isset($context['publishers'][$pubKey])) {
             $publisher = Publisher::firstOrCreate(
                 ['name' => $cleanPub],
                 ['address' => $pubAddress ? mb_substr($pubAddress, 0, 255) : null]
@@ -657,13 +729,13 @@ class CatalogSpreadsheetImportService
 
         // 3. BookData
         $title = mb_substr(trim($data['title']), 0, 255);
-        $subtitle = !empty($data['subtitle']) ? mb_substr(trim($data['subtitle']), 0, 255) : null;
-        $desc = !empty($data['description']) ? trim($data['description']) : null;
-        $series = !empty($data['series_title']) ? mb_substr(trim($data['series_title']), 0, 255) : null;
-        $note = !empty($data['note']) ? trim($data['note']) : null;
+        $subtitle = ! empty($data['subtitle']) ? mb_substr(trim($data['subtitle']), 0, 255) : null;
+        $desc = ! empty($data['description']) ? trim($data['description']) : null;
+        $series = ! empty($data['series_title']) ? mb_substr(trim($data['series_title']), 0, 255) : null;
+        $note = ! empty($data['note']) ? trim($data['note']) : null;
         $pubYear = $this->year($data['publication_year'] ?? null);
 
-        $authorIds = !empty($data['author']) ? $this->authorIds($data['author'], $context) : [];
+        $authorIds = ! empty($data['author']) ? $this->authorIds($data['author'], $context) : [];
         $isbn = trim((string) ($data['isbn'] ?? ''));
         $candidates = BookData::where('book_title', $title)->with('authors');
         if ($isbn !== '') {
@@ -679,35 +751,39 @@ class CatalogSpreadsheetImportService
         $bookData = $candidates->get()->first(function ($candidate) use ($authorIds) {
             $existing = $candidate->authors->modelKeys();
             $expected = $authorIds;
-            sort($existing); sort($expected);
+            sort($existing);
+            sort($expected);
+
             return $existing === $expected;
         });
         if (! $bookData) {
             $bookData = BookData::create(['book_title' => $title, 'language_id' => $language->id,
                 'subtitle' => $subtitle, 'description' => $desc, 'series_title' => $series,
                 'note' => $note, 'copyright_year' => $pubYear]);
-            if ($authorIds) \App\Services\AuditTrail::syncRelationship($bookData, 'authors', $authorIds, false);
-        }
-        if (!empty($data['categories'])) {
-            $catIds = $this->namedIds(Category::class, $data['categories'], $context);
-            if (!empty($catIds)) {
-                \App\Services\AuditTrail::syncRelationship($bookData, 'categories', $catIds, false);
+            if ($authorIds) {
+                AuditTrail::syncRelationship($bookData, 'authors', $authorIds, false);
             }
         }
-        if (!empty($data['subject'])) {
+        if (! empty($data['categories'])) {
+            $catIds = $this->namedIds(Category::class, $data['categories'], $context);
+            if (! empty($catIds)) {
+                AuditTrail::syncRelationship($bookData, 'categories', $catIds, false);
+            }
+        }
+        if (! empty($data['subject'])) {
             $subIds = $this->namedIds(Subject::class, $data['subject'], $context);
-            if (!empty($subIds)) {
+            if (! empty($subIds)) {
                 $bookData->subjects()->syncWithoutDetaching($subIds);
             }
         }
 
         // 4. Material Type
-        $matName = !empty($data['material_type']) ? trim($data['material_type']) : ($options['default_material_type'] ?? 'Book');
+        $matName = ! empty($data['material_type']) ? trim($data['material_type']) : ($options['default_material_type'] ?? 'Book');
         $matKey = mb_strtolower($matName);
-        if (!isset($context['material_types'][$matKey])) {
+        if (! isset($context['material_types'][$matKey])) {
             $code = Str::upper(Str::slug($matName, '_')) ?: 'BOOK';
             $materialType = MaterialType::where('code', $code)->orWhere('name', $matName)->first();
-            if (!$materialType) {
+            if (! $materialType) {
                 $materialType = MaterialType::create([
                     'name' => mb_substr($matName, 0, 100),
                     'code' => mb_substr($code, 0, 50),
@@ -723,40 +799,42 @@ class CatalogSpreadsheetImportService
 
         // 6. BookDetail
         $cleanPages = null;
-        if (!empty($data['pages'])) {
+        if (! empty($data['pages'])) {
             $digits = preg_replace('/[^0-9]/', '', (string) $data['pages']);
             $cleanPages = $digits !== '' ? (int) $digits : null;
         }
 
-        $callNum = !empty($data['call_number']) ? trim($data['call_number']) : 'Unclassified';
+        $callNum = ! empty($data['call_number']) ? trim($data['call_number']) : 'Unclassified';
 
         $isPeriodical = in_array($matKey, ['magazine', 'journal'], true);
         if ($isPeriodical) {
             $bookType = BookType::firstOrCreate(['type' => ucfirst($matKey)]);
             $issueValues = [
-                'volume' => !empty($data['issue_volume']) ? mb_substr(trim((string) $data['issue_volume']), 0, 50) : null,
-                'issue_number' => !empty($data['issue_number']) ? mb_substr(trim((string) $data['issue_number']), 0, 50) : null,
-                'issue_label' => !empty($data['issue_label']) ? mb_substr(trim((string) $data['issue_label']), 0, 255) : null,
-                'publication_date' => !empty($data['issue_date']) ? \Carbon\Carbon::parse($data['issue_date'])->toDateString() : null,
+                'volume' => ! empty($data['issue_volume']) ? mb_substr(trim((string) $data['issue_volume']), 0, 50) : null,
+                'issue_number' => ! empty($data['issue_number']) ? mb_substr(trim((string) $data['issue_number']), 0, 50) : null,
+                'issue_label' => ! empty($data['issue_label']) ? mb_substr(trim((string) $data['issue_label']), 0, 255) : null,
+                'publication_date' => ! empty($data['issue_date']) ? Carbon::parse($data['issue_date'])->toDateString() : null,
             ];
             $existingIssue = BookDetail::where('book_data_id', $bookData->id)->where('catalog_kind', $matKey)
                 ->whereHas('periodicalIssue', function ($query) use ($issueValues) {
-                    foreach ($issueValues as $key => $value) { $query->where($key, $value); }
+                    foreach ($issueValues as $key => $value) {
+                        $query->where($key, $value);
+                    }
                 })->first();
         }
 
         $identity = [
             'book_data_id' => $bookData->id,
-            'isbn' => !empty($data['isbn']) ? mb_substr(trim($data['isbn']), 0, 50) : null,
+            'isbn' => ! empty($data['isbn']) ? mb_substr(trim($data['isbn']), 0, 50) : null,
             'call_number' => mb_substr($callNum, 0, 255),
             'catalog_kind' => in_array($matKey, ['equipment', 'multimedia', 'periodical', 'specimen', 'magazine', 'journal'], true) ? $matKey : 'book',
         ];
         $defaults = [
-            'issn' => !empty($data['issn']) ? mb_substr(trim($data['issn']), 0, 50) : null,
-            'lccn' => !empty($data['lccn']) ? mb_substr(trim($data['lccn']), 0, 50) : null,
+            'issn' => ! empty($data['issn']) ? mb_substr(trim($data['issn']), 0, 50) : null,
+            'lccn' => ! empty($data['lccn']) ? mb_substr(trim($data['lccn']), 0, 50) : null,
             'publication_year' => $pubYear,
             'copyright_year' => $pubYear,
-            'edition' => !empty($data['edition']) ? mb_substr(trim($data['edition']), 0, 100) : null,
+            'edition' => ! empty($data['edition']) ? mb_substr(trim($data['edition']), 0, 100) : null,
             'pages' => $cleanPages,
             'format' => mb_substr($matName, 0, 50),
             'classification' => mb_substr($callNum, 0, 255),
@@ -774,8 +852,8 @@ class CatalogSpreadsheetImportService
         // 7. Book (Physical copy)
         $condition = $context['condition'] ?? (BookCondition::whereRaw('LOWER(status) = ?', ['good'])->first() ?? BookCondition::first());
 
-        $barcode = 'BC-' . preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
-        $location = !empty($data['sublocation']) ? trim($data['sublocation']) : ($options['default_collection'] ?? 'General Circulation');
+        $barcode = 'BC-'.preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
+        $location = ! empty($data['sublocation']) ? trim($data['sublocation']) : ($options['default_collection'] ?? 'General Circulation');
 
         $book = Book::create([
             'book_detail_id' => $bookDetail->id,
@@ -787,7 +865,7 @@ class CatalogSpreadsheetImportService
             'date_acquired' => now()->toDateString(),
         ]);
 
-        \App\Services\AuditTrail::syncRelationship($book, 'languages', [$language->id], false);
+        AuditTrail::syncRelationship($book, 'languages', [$language->id], false);
 
         return [$bookData, $bookDetail, $book];
     }
@@ -810,7 +888,7 @@ class CatalogSpreadsheetImportService
         }
 
         // Accession number validation
-        $acc = !empty($data['accession_no']) ? trim($data['accession_no']) : '';
+        $acc = ! empty($data['accession_no']) ? trim($data['accession_no']) : '';
         $autoGenerate = (bool) ($options['auto_generate_accession'] ?? true);
 
         if ($acc !== '') {
@@ -827,7 +905,7 @@ class CatalogSpreadsheetImportService
             if (isset($existingDbAccessions[$lowerAcc])) {
                 $errors[] = "Accession number '{$acc}' already exists in library catalog.";
             }
-        } elseif (!$autoGenerate) {
+        } elseif (! $autoGenerate) {
             $errors[] = 'Accession number is missing and auto-generation is disabled.';
         }
 
@@ -965,12 +1043,13 @@ class CatalogSpreadsheetImportService
     private function generateUniqueAccessionNumber(string $prefix, int &$counter, array &$assignedInBatch = []): string
     {
         while (true) {
-            $candidate = $prefix . Str::padLeft($counter, 4, '0');
+            $candidate = $prefix.Str::padLeft($counter, 4, '0');
             $counter++;
             $lower = strtolower($candidate);
 
-            if (!isset($assignedInBatch[$lower]) && !Book::where('accession_number', $candidate)->exists()) {
+            if (! isset($assignedInBatch[$lower]) && ! Book::where('accession_number', $candidate)->exists()) {
                 $assignedInBatch[$lower] = true;
+
                 return $candidate;
             }
         }

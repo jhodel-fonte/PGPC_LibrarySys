@@ -584,7 +584,7 @@
                         @endif
 
                         @if($createSelectedStudentId)
-                            @php $selectedSt = \App\Models\Student::find($createSelectedStudentId); @endphp
+                            @php $selectedSt = $this->selectedStudent; @endphp
                             @if($selectedSt)
                                 <div class="p-2.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] flex items-center justify-between text-base">
                                     <span class="font-bold text-[#102B70]">Selected: {{ $selectedSt->first_name }} {{ $selectedSt->last_name }} ({{ $selectedSt->school_id_number }})</span>
@@ -624,7 +624,7 @@
                         @endif
 
                         @if($createSelectedBookId)
-                            @php $selectedBk = \App\Models\Book::with('bookDetail.bookData')->find($createSelectedBookId); @endphp
+                            @php $selectedBk = $this->selectedCopy; @endphp
                             @if($selectedBk)
                                 <div class="p-2.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] flex items-center justify-between text-base">
                                     <span class="font-bold text-[#102B70]">Selected: {{ $selectedBk->bookDetail?->bookData?->book_title }} (Acc: {{ $selectedBk->accession_number }})</span>

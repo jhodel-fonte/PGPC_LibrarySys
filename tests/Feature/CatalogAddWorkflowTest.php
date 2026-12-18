@@ -12,6 +12,7 @@ use App\Models\Language;
 use App\Models\Publisher;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class CatalogAddWorkflowTest extends TestCase
@@ -23,6 +24,7 @@ class CatalogAddWorkflowTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->actingAs(StaffActor::make());
         BookType::create(['type' => 'Book']);
         BookCondition::create(['status' => 'Good']);
         Language::create(['lang' => 'English']);

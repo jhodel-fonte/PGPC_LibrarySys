@@ -1,0 +1,82 @@
+{
+  "result": "passed",
+  "checks": [
+    "single-copy checkout",
+    "student capacity",
+    "cancellation versus fulfillment",
+    "copy-count trigger",
+    "fail-closed RLS",
+    "student identity scope",
+    "system scope restoration",
+    "request identity restoration",
+    "failed system scope restoration",
+    "atomic interaction upsert",
+    "checkout versus reservation",
+    "account deletion versus checkout",
+    "duplicate return",
+    "simultaneous waitlist allocation",
+    "extension versus expiration",
+    "duplicate payment",
+    "restricted role concurrency writes",
+    "actual runtime login checkout and return",
+    "runtime audit and interaction writes",
+    "fresh migration requires secure role provisioning",
+    "immutable runtime audit grants",
+    "unscoped worker starts as guest",
+    "dashboard, reservation search, and grouped audit queries under runtime role",
+    "authorized MARC import under runtime role",
+    "cancelled import preserves pending rows under runtime role"
+  ],
+  "query_plan": [
+    [
+      {
+        "Plan": {
+          "Node Type": "Limit",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 10.18,
+          "Total Cost": 10.19,
+          "Plan Rows": 2,
+          "Plan Width": 16,
+          "Disabled": false,
+          "Plans": [
+            {
+              "Node Type": "Sort",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Startup Cost": 10.18,
+              "Total Cost": 10.19,
+              "Plan Rows": 2,
+              "Plan Width": 16,
+              "Disabled": false,
+              "Sort Key": [
+                "due_date",
+                "id"
+              ],
+              "Plans": [
+                {
+                  "Node Type": "Index Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Forward",
+                  "Index Name": "loans_history_cursor_idx",
+                  "Relation Name": "borrowing_transactions",
+                  "Alias": "borrowing_transactions",
+                  "Startup Cost": 0.28,
+                  "Total Cost": 10.17,
+                  "Plan Rows": 2,
+                  "Plan Width": 16,
+                  "Disabled": false,
+                  "Index Cond": "((school_id = '1'::bigint) AND (return_date IS NULL))",
+                  "Filter": "(lost_at IS NULL)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

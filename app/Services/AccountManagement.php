@@ -4,10 +4,14 @@ namespace App\Services;
 
 use App\Models\Account;
 use App\Models\AccountStatus;
+use App\Models\Permission;
+use App\Models\Role;
 use App\Models\Student;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class AccountManagement
 {
@@ -18,9 +22,12 @@ class AccountManagement
             || $target->librarian()->withTrashed()->whereNotNull('deleted_at')->exists())) {
             abort_unless($actor->isAdmin(), 403);
         }
-        if ($allowSelf && (int) $actor->id === (int) $target->id) return;
+        if ($allowSelf && (int) $actor->id === (int) $target->id) {
+            return;
+        }
         if ($target->isAdmin()) {
             abort_unless($actor->isAdmin(), 403);
+
             return;
         }
         $student = $target->isStudent();
@@ -35,12 +42,23 @@ class AccountManagement
 
     public function updateProfile(?Account $actor, int $id, array $input, bool $administration = false): void
     {
+        try {
+            AuditTrail::forActor($actor, fn () => $this->performUpdateProfile($actor, $id, $input, $administration), 'AccountManagement.updateProfile');
+        } catch (QueryException $exception) {
+            DatabaseConflicts::rethrow($exception, ['email' => 'email', 'school_id_number' => 'school_id_number']);
+        }
+    }
+
+    private function performUpdateProfile(?Account $actor, int $id, array $input, bool $administration = false): void
+    {
         $target = Account::findOrFail($id);
         $this->authorize($actor, $target, 'edit', ! $administration);
         $profile = $target->student ?? $target->librarian;
         abort_unless($profile, 404);
         foreach (['middle_name', 'contact_num', 'gender', 'program', 'year_level', 'note', 'date_of_birth', 'enrollment_status', 'enrollment_year', 'image_url'] as $field) {
-            if (array_key_exists($field, $input) && $input[$field] === '') $input[$field] = null;
+            if (array_key_exists($field, $input) && $input[$field] === '') {
+                $input[$field] = null;
+            }
         }
         $data = Validator::make($input, [
             'first_name' => 'required|string|max:100', 'last_name' => 'required|string|max:100',
@@ -66,22 +84,28 @@ class AccountManagement
             $fields = $target->student
                 ? ['first_name', 'middle_name', 'last_name', 'contact_num', 'gender', 'program', 'year_level', 'note']
                 : ['first_name', 'middle_name', 'last_name', 'contact_num', 'gender'];
-            if ($administration) $fields = array_merge($fields, $target->student
-                ? ['school_id_number', 'date_of_birth', 'enrollment_status', 'enrollment_year', 'library_status_id', 'image_url']
-                : ['school_id_number', 'image_url']);
+            if ($administration) {
+                $fields = array_merge($fields, $target->student
+                    ? ['school_id_number', 'date_of_birth', 'enrollment_status', 'enrollment_year', 'library_status_id', 'image_url']
+                    : ['school_id_number', 'image_url']);
+            }
             $profile->update(Arr::only($data, $fields));
             $email = mb_strtolower(trim($data['email']));
             $changed = $email !== mb_strtolower((string) $target->email);
             $changes = ['email' => $email] + ($changed ? ['is_email_verified' => false, 'email_verified_at' => null] : []);
             if ($administration && ! $target->student && isset($data['role'])) {
-                $changes['role_id'] = \App\Models\Role::where('name', $data['role'])->firstOrFail()->id;
+                $changes['role_id'] = Role::where('name', $data['role'])->firstOrFail()->id;
             }
             $target->update($changes);
             if ($administration && ! $target->student && isset($data['permissions'])) {
-                $ids = \App\Models\Permission::whereIn('name', array_keys($data['permissions']))->pluck('id', 'name');
-                if (count($ids) !== count($data['permissions'])) throw \Illuminate\Validation\ValidationException::withMessages(['permissions' => 'Unknown account permission.']);
+                $ids = Permission::whereIn('name', array_keys($data['permissions']))->pluck('id', 'name');
+                if (count($ids) !== count($data['permissions'])) {
+                    throw ValidationException::withMessages(['permissions' => 'Unknown account permission.']);
+                }
                 $permissions = [];
-                foreach ($data['permissions'] as $name => $allowed) $permissions[$ids[$name]] = ['is_allowed' => (bool) $allowed];
+                foreach ($data['permissions'] as $name => $allowed) {
+                    $permissions[$ids[$name]] = ['is_allowed' => (bool) $allowed];
+                }
                 AuditTrail::syncRelationship($target, 'permissions', $permissions);
             }
         });
@@ -89,16 +113,27 @@ class AccountManagement
 
     public function setStatus(?Account $actor, int $id, int $statusId): Account
     {
+        return AuditTrail::forActor($actor, fn () => $this->performSetStatus($actor, $id, $statusId), 'AccountManagement.setStatus');
+    }
+
+    private function performSetStatus(?Account $actor, int $id, int $statusId): Account
+    {
         return AuditTrail::transaction('Account status updated', function () use ($actor, $id, $statusId) {
             $target = $this->locked($id);
             $this->authorize($actor, $target, 'edit');
-            AccountStatus::findOrFail($statusId);
+            Validator::make(['selectedStatusId' => $statusId], ['selectedStatusId' => 'required|integer|exists:account_statuses,id'])->validate();
             $target->update(['status_id' => $statusId]);
+
             return $target;
         });
     }
 
     public function setReservationBlock(?Account $actor, int $id, bool $blocked): void
+    {
+        AuditTrail::forActor($actor, fn () => $this->performSetReservationBlock($actor, $id, $blocked), 'AccountManagement.setReservationBlock');
+    }
+
+    private function performSetReservationBlock(?Account $actor, int $id, bool $blocked): void
     {
         AuditTrail::transaction('Reservation access changed', function () use ($actor, $id, $blocked) {
             $target = $this->locked($id);
@@ -110,16 +145,27 @@ class AccountManagement
 
     public function toggleEmailVerification(?Account $actor, int $id): Account
     {
+        return AuditTrail::forActor($actor, fn () => $this->performToggleEmailVerification($actor, $id), 'AccountManagement.toggleEmailVerification');
+    }
+
+    private function performToggleEmailVerification(?Account $actor, int $id): Account
+    {
         return AuditTrail::transaction('Email verification changed', function () use ($actor, $id) {
             $target = $this->locked($id);
             $this->authorize($actor, $target, 'edit');
             $verified = ! $target->is_email_verified;
             $target->update(['is_email_verified' => $verified, 'email_verified_at' => $verified ? now() : null]);
+
             return $target;
         });
     }
 
     public function sendPasswordReset(?Account $actor, int $id): void
+    {
+        AuditTrail::forActor($actor, fn () => $this->performSendPasswordReset($actor, $id), 'AccountManagement.sendPasswordReset');
+    }
+
+    private function performSendPasswordReset(?Account $actor, int $id): void
     {
         $target = Account::findOrFail($id);
         $this->authorize($actor, $target, 'edit', true);
@@ -129,6 +175,11 @@ class AccountManagement
 
     public function delete(?Account $actor, int $id): void
     {
+        AuditTrail::forActor($actor, fn () => $this->performDelete($actor, $id), 'AccountManagement.delete');
+    }
+
+    private function performDelete(?Account $actor, int $id): void
+    {
         AuditTrail::transaction('Account deleted', function () use ($actor, $id) {
             $target = $this->locked($id);
             $this->authorize($actor, $target, 'delete');
@@ -137,7 +188,9 @@ class AccountManagement
                 throw new \DomainException('Return all active loans before deleting this account.');
             }
             $inactive = AccountStatus::where('status_name', 'Inactive')->value('id');
-            if ($inactive) $target->update(['status_id' => $inactive]);
+            if ($inactive) {
+                $target->update(['status_id' => $inactive]);
+            }
             $target->student?->delete();
             $target->librarian?->delete();
             $target->delete();
@@ -146,6 +199,11 @@ class AccountManagement
 
     public function restore(?Account $actor, int $id): void
     {
+        AuditTrail::forActor($actor, fn () => $this->performRestore($actor, $id), 'AccountManagement.restore');
+    }
+
+    private function performRestore(?Account $actor, int $id): void
+    {
         AuditTrail::transaction('Account restored', function () use ($actor, $id) {
             $target = $this->locked($id);
             $this->authorize($actor, $target, 'restore');
@@ -153,7 +211,9 @@ class AccountManagement
             $target->student?->restore();
             $target->librarian?->restore();
             $active = AccountStatus::where('status_name', 'Active')->value('id');
-            if ($active) $target->update(['status_id' => $active]);
+            if ($active) {
+                $target->update(['status_id' => $active]);
+            }
         });
     }
 
@@ -161,6 +221,7 @@ class AccountManagement
     {
         // Coordinate account lifecycle changes with checkout's student lock.
         Student::withTrashed()->where('account_id', $id)->lockForUpdate()->first();
+
         return Account::withTrashed()->with(['student' => fn ($q) => $q->withTrashed(), 'librarian' => fn ($q) => $q->withTrashed()])
             ->lockForUpdate()->findOrFail($id);
     }

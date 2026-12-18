@@ -3,47 +3,43 @@
 namespace App\Livewire\Components\BookManager;
 
 use App\Models\Book;
-use App\Models\BookCondition;
 use App\Models\BookDetail;
-use Illuminate\Validation\Rule;
+use App\Queries\CatalogLookupQuery;
+use App\Services\CatalogCopyService;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class BookCopyModal extends Component
 {
     public bool $isOpen = false;
+
     public bool $isMultiple = false;
+
     public bool $isEditing = false;
+
     public ?int $copyId = null;
+
     public int $addedCount = 0;
+
     public ?int $bookDetailId = null;
+
     public ?BookDetail $bookDetail = null;
 
     public string $accessionNumber = '';
+
     public string $uniqueCode = '';
+
     public string $location = '';
+
     public ?int $conditionId = null;
+
     public string $status = 'available';
+
     public string $notes = '';
 
     protected function rules(): array
     {
-        $accessionRule = Rule::unique('books', 'accession_number');
-        $codeRule = Rule::unique('books', 'code');
-
-        if ($this->isEditing && $this->copyId) {
-            $accessionRule = $accessionRule->ignore($this->copyId);
-            $codeRule = $codeRule->ignore($this->copyId);
-        }
-
-        return [
-            'accessionNumber' => ['required', 'string', 'max:255', $accessionRule],
-            'uniqueCode' => ['nullable', 'string', 'max:255', $codeRule],
-            'location' => ['required', 'string', 'max:255'],
-            'conditionId' => ['required', 'exists:book_conditions,id'],
-            'status' => ['required', 'string', 'in:available,borrowed,reserved,damaged,lost,maintenance'],
-            'notes' => ['nullable', 'string', 'max:500'],
-        ];
+        return ['accessionNumber' => 'required|string|max:255', 'uniqueCode' => 'nullable|string|max:255', 'location' => 'required|string|max:255', 'conditionId' => 'required|integer|min:1', 'status' => 'required|string|in:available,borrowed,reserved,damaged,lost,maintenance', 'notes' => 'nullable|string|max:500'];
     }
 
     protected function messages(): array
@@ -72,18 +68,14 @@ class BookCopyModal extends Component
             $this->isMultiple = (bool) $isMultiple;
         }
 
-        if (!$id) {
+        if (! $id) {
             return;
         }
 
         $this->bookDetailId = (int) $id;
-        $this->bookDetail = BookDetail::with([
-            'bookData.authors',
-            'publisher',
-            'books.condition',
-        ])->find($this->bookDetailId);
+        $this->bookDetail = app(CatalogLookupQuery::class)->detail(auth()->user(), $this->bookDetailId);
 
-        if (!$this->bookDetail) {
+        if (! $this->bookDetail) {
             return;
         }
 
@@ -101,8 +93,7 @@ class BookCopyModal extends Component
         $this->location = $existingLocation ?: ($this->bookDetail->call_number ?: '231');
 
         // Pre-fill default condition (Good or first)
-        $defaultCondition = BookCondition::whereRaw('LOWER(status) = ?', ['good'])->first()
-            ?: BookCondition::first();
+        $defaultCondition = app(CatalogLookupQuery::class)->defaultCondition(auth()->user());
         $this->conditionId = $defaultCondition ? $defaultCondition->id : null;
 
         $this->isOpen = true;
@@ -113,17 +104,13 @@ class BookCopyModal extends Component
     public function openEditCopy($copyId = null): void
     {
         $id = is_array($copyId) ? ($copyId['copyId'] ?? $copyId['id'] ?? null) : $copyId;
-        if (!$id) {
+        if (! $id) {
             return;
         }
 
-        $copy = Book::with([
-            'bookDetail.bookData.authors',
-            'bookDetail.publisher',
-            'condition',
-        ])->find($id);
+        $copy = app(CatalogLookupQuery::class)->copy(auth()->user(), (int) $id);
 
-        if (!$copy) {
+        if (! $copy) {
             return;
         }
 
@@ -147,75 +134,25 @@ class BookCopyModal extends Component
 
     public function generateUniqueCode(): void
     {
-        $this->uniqueCode = 'BK-' . date('Y') . '-' . strtoupper(substr(uniqid(), -5));
+        $this->uniqueCode = 'BK-'.date('Y').'-'.strtoupper(substr(uniqid(), -5));
     }
 
     public function saveCopy(): void
     {
-        if ($this->isEditing) {
-            if (!auth()->user()?->can('update', Book::class)) {
-                abort(403, 'Unauthorized action. You do not have permission to update book copies.');
-            }
-
-            $this->validate();
-
-            if (!$this->copyId) {
-                return;
-            }
-
-            \Illuminate\Support\Facades\DB::transaction(function () {
-                $detailId = Book::whereKey($this->copyId)->value('book_detail_id');
-                BookDetail::whereKey($detailId)->lockForUpdate()->firstOrFail();
-                $book = Book::lockForUpdate()->findOrFail($this->copyId);
-                abort_unless((int) $book->book_detail_id === (int) $detailId, 422);
-                $book->validateCopyState((int) $this->conditionId, $this->status);
-                $book->update([
-                    'book_condition_id' => $this->conditionId,
-                    'accession_number' => trim($this->accessionNumber),
-                    'code' => trim($this->uniqueCode) ?: null,
-                    'location' => trim($this->location),
-                    'status' => strtolower($this->status),
-                ]);
-
-                $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' updated successfully.", type: 'success');
-                $this->dispatch('copy-updated', bookDetailId: $this->bookDetailId, copyId: $this->copyId);
-                $this->dispatch('book-details-updated');
-            });
-
-            $this->close();
+        $editing = $this->isEditing;
+        $this->validate(['location' => 'required|string|max:255']);
+        if (! $this->bookDetailId || ($editing && ! $this->copyId)) {
             return;
         }
-
-        if (!auth()->user()?->can('create', Book::class)) {
-            abort(403, 'Unauthorized action. You do not have permission to add book copies.');
-        }
-
-        $this->validate();
-
-        if (!$this->bookDetailId) {
-            return;
-        }
-
-        $book = \Illuminate\Support\Facades\DB::transaction(function () {
-            BookDetail::whereKey($this->bookDetailId)->lockForUpdate()->firstOrFail();
-            (new Book)->validateCopyState((int) $this->conditionId, $this->status);
-            return Book::create([
-            'book_detail_id' => $this->bookDetailId,
-            'book_condition_id' => $this->conditionId,
-            'accession_number' => trim($this->accessionNumber),
-            'code' => trim($this->uniqueCode) ?: null,
-            'location' => trim($this->location),
-            'status' => strtolower($this->status),
-            'date_acquired' => now(),
-            ]);
-        });
-
-        $this->addedCount++;
-        $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' added successfully.", type: 'success');
-        $this->dispatch('copy-added', bookDetailId: $this->bookDetailId, isMultiple: $this->isMultiple);
+        $book = app(CatalogCopyService::class)->save(auth()->user(), $editing ? $this->copyId : null, $this->bookDetailId,
+            $this->only(['accessionNumber', 'uniqueCode', 'location', 'conditionId', 'status']));
+        $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' ".($editing ? 'updated' : 'added').' successfully.', type: 'success');
+        $this->dispatch($editing ? 'copy-updated' : 'copy-added', bookDetailId: $book->book_detail_id, copyId: $book->id, isMultiple: $this->isMultiple);
         $this->dispatch('book-details-updated');
-
-        if ($this->isMultiple) {
+        if (! $editing) {
+            $this->addedCount++;
+        }
+        if (! $editing && $this->isMultiple) {
             $this->accessionNumber = '';
             $this->generateUniqueCode();
             $this->resetErrorBag();
@@ -252,18 +189,19 @@ class BookCopyModal extends Component
             $this->close();
         }
     }
+
     #[On('restore-book-copy')]
     public function restoreBookCopy($copyId = null): void
     {
         $id = is_array($copyId) ? ($copyId['copyId'] ?? $copyId['id'] ?? null) : $copyId;
-        if (!$id) {
+        if (! $id) {
             return;
         }
 
-        $book = Book::withTrashed()->find($id);
+        $book = app(CatalogLookupQuery::class)->copy(auth()->user(), (int) $id, true);
         if ($book && $book->trashed()) {
             abort_unless(auth()->user()?->can('update', Book::class) || auth()->user()?->can('create', Book::class), 403);
-            app(\App\Services\CatalogCopyService::class)->restore(auth()->user(), [$book->id]);
+            app(CatalogCopyService::class)->restore(auth()->user(), [$book->id]);
             $this->dispatch('toast', message: "Physical copy '{$book->accession_number}' was restored successfully.", type: 'success');
             $this->dispatch('copy-updated', bookDetailId: $book->book_detail_id, copyId: $book->id);
             $this->dispatch('book-details-updated');
@@ -282,21 +220,11 @@ class BookCopyModal extends Component
 
     public function render()
     {
-        $conditions = BookCondition::orderBy('id')->get();
-        $locations = Book::whereNotNull('location')
-            ->where('location', '!=', '')
-            ->distinct()
-            ->pluck('location')
-            ->toArray();
-
-        // Ensure default location if empty
-        if (empty($locations)) {
-            $locations = ['231', 'Main Library', 'Section A', 'Section B'];
+        $options = app(CatalogLookupQuery::class)->options(auth()->user());
+        if (! $options['locations']) {
+            $options['locations'] = ['231', 'Main Library', 'Section A', 'Section B'];
         }
 
-        return view('livewire.components.book-manager.book-copy-modal', [
-            'conditions' => $conditions,
-            'locations' => $locations,
-        ]);
+        return view('livewire.components.book-manager.book-copy-modal', $options);
     }
 }

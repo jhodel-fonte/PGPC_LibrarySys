@@ -1,7 +1,18 @@
 <?php
 
+use App\Mail\AccountApprovalResultEmail;
+use App\Models\Account;
+use App\Models\ReservationWaitlist;
+use App\Models\Student;
+use App\Notifications\Alerts;
+use App\Services\CatalogCoverStorage;
+use App\Services\ReservationApprovalService;
+use App\Services\ReservationWaitlistService;
+use App\Services\SmsService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schedule;
 use Symfony\Component\Process\Process;
 
 Artisan::command('inspire', function () {
@@ -36,7 +47,7 @@ Artisan::command('local:start', function () {
     return 0;
 })->purpose('Build assets and start the local server and queue worker');
 
-Artisan::command('sms:send {phone? : Target mobile number (e.g. 09171234567)} {message? : SMS message text} {--queue : Queue the SMS for background worker}', function (\App\Services\SmsService $smsService) {
+Artisan::command('sms:send {phone? : Target mobile number (e.g. 09171234567)} {message? : SMS message text} {--queue : Queue the SMS for background worker}', function (SmsService $smsService) {
     $phone = (string) ($this->argument('phone') ?? $this->ask('Enter the test mobile number (e.g. 09171234567)'));
     $message = (string) ($this->argument('message') ?? 'This is a Notification from PGPC Library System. If you have any questions, please contact us. Thank you. and have a great day! Also, this is a test message to check if the SMS gateway is working properly.');
     $isQueued = (bool) $this->option('queue');
@@ -46,27 +57,30 @@ Artisan::command('sms:send {phone? : Target mobile number (e.g. 09171234567)} {m
     $this->line("Message: \"{$message}\"");
 
     if ($isQueued) {
-        \App\Services\SmsService::queue($phone, $message);
+        SmsService::queue($phone, $message);
         $this->info("✓ SMS queued successfully into the database jobs table. Run 'php artisan queue:work' to process.");
+
         return 0;
     }
 
-    $this->info("Sending immediately via iProgSMS...");
+    $this->info('Sending immediately via iProgSMS...');
     $result = $smsService->send($phone, $message);
 
     if ($result['success']) {
-        $this->info("✓ SMS accepted by iProgSMS for delivery.");
-        $this->line("Response: " . json_encode($result['response'], JSON_PRETTY_PRINT));
+        $this->info('✓ SMS accepted by iProgSMS for delivery.');
+        $this->line('Response: '.json_encode($result['response'], JSON_PRETTY_PRINT));
+
         return 0;
     }
 
     $this->error($result['response'] === null || ($result['response']['simulated'] ?? false)
         ? '✗ SMS delivery failed before receiving a gateway response.'
         : "✗ SMS delivery failed (HTTP {$result['status_code']})");
-    $this->error("Error: " . ($result['error'] ?? 'Unknown error'));
-    if (!empty($result['response'])) {
-        $this->line("Response: " . json_encode($result['response'], JSON_PRETTY_PRINT));
+    $this->error('Error: '.($result['error'] ?? 'Unknown error'));
+    if (! empty($result['response'])) {
+        $this->line('Response: '.json_encode($result['response'], JSON_PRETTY_PRINT));
     }
+
     return 1;
 })->purpose('Send an SMS notification via iProgSMS gateway');
 
@@ -80,11 +94,12 @@ Artisan::command('alert:send {user : Account ID, username, or email} {title : Al
     $alsoSms = (bool) $this->option('sms');
 
     $account = is_numeric($identifier)
-        ? \App\Models\Account::find((int) $identifier)
-        : \App\Models\Account::where('username', $identifier)->orWhere('email', $identifier)->first();
+        ? Account::find((int) $identifier)
+        : Account::where('username', $identifier)->orWhere('email', $identifier)->first();
 
-    if (!$account) {
+    if (! $account) {
         $this->error("Account not found with identifier: {$identifier}");
+
         return 1;
     }
 
@@ -93,7 +108,7 @@ Artisan::command('alert:send {user : Account ID, username, or email} {title : Al
         $this->line("Book: \"{$bookTitle}\"");
     }
 
-    $alert = new \App\Notifications\Alerts(
+    $alert = new Alerts(
         title: $title,
         message: $message,
         type: $type,
@@ -107,7 +122,8 @@ Artisan::command('alert:send {user : Account ID, username, or email} {title : Al
 
     $account->notify($alert);
 
-    $this->info("✓ Alert notification dispatched to database (in-app) and queued for email" . ($alsoSms ? " and SMS" : "") . ".");
+    $this->info('✓ Alert notification dispatched to database (in-app) and queued for email'.($alsoSms ? ' and SMS' : '').'.');
+
     return 0;
 })->purpose('Dispatch an Alerts notification to a user account');
 
@@ -127,25 +143,25 @@ Artisan::command(
         $account = null;
         if ($identifier !== '') {
             $account = is_numeric($identifier)
-                ? \App\Models\Account::with('student')->find((int) $identifier)
-                : \App\Models\Account::with('student')
+                ? Account::with('student')->find((int) $identifier)
+                : Account::with('student')
                     ->where('username', $identifier)
                     ->orWhere('email', $identifier)
                     ->first();
         }
 
         if (! $account) {
-            $account = \App\Models\Account::with('student')
+            $account = Account::with('student')
                 ->whereHas('student')
-                ->first() ?? \App\Models\Account::with('student')->first();
+                ->first() ?? Account::with('student')->first();
         }
 
         if (! $account) {
-            $account = new \App\Models\Account([
+            $account = new Account([
                 'username' => 'juan.delacruz',
                 'email' => filter_var($identifier, FILTER_VALIDATE_EMAIL) ? $identifier : 'jhcyrene@gmail.com',
             ]);
-            $account->setRelation('student', new \App\Models\Student([
+            $account->setRelation('student', new Student([
                 'first_name' => 'Juan',
                 'last_name' => 'Dela Cruz',
                 'school_id_number' => '2024-00142',
@@ -164,35 +180,39 @@ Artisan::command(
         }
 
         try {
-            $mailable = new \App\Mail\AccountApprovalResultEmail($account, $result, $remarks);
+            $mailable = new AccountApprovalResultEmail($account, $result, $remarks);
 
             if ($isQueued) {
-                \Illuminate\Support\Facades\Mail::to($targetEmail)->queue($mailable);
+                Mail::to($targetEmail)->queue($mailable);
                 $this->info("✓ Approval status email queued successfully for {$targetEmail}. Run 'php artisan queue:work' to process.");
             } else {
-                $this->info("Sending approval status email immediately...");
-                \Illuminate\Support\Facades\Mail::to($targetEmail)->sendNow($mailable);
+                $this->info('Sending approval status email immediately...');
+                Mail::to($targetEmail)->sendNow($mailable);
                 $this->info("✓ Approval status email sent successfully to {$targetEmail}!");
             }
 
             return 0;
-        } catch (\Throwable $e) {
-            $this->error("✗ Failed to send approval status email: " . $e->getMessage());
+        } catch (Throwable $e) {
+            $this->error('✗ Failed to send approval status email: '.$e->getMessage());
+
             return 1;
         }
     }
 )->purpose('Test sending the student registration approval/rejection result email');
 
+Schedule::command('loans:send-due-reminders')->everyMinute()->withoutOverlapping();
 
-
-
-\Illuminate\Support\Facades\Schedule::command('loans:send-due-reminders')->everyMinute()->withoutOverlapping();
-
-Artisan::command('reservations:allocate-waitlist', function (\App\Services\ReservationWaitlistService $waitlist) {
+Artisan::command('reservations:allocate-waitlist', function (ReservationWaitlistService $waitlist) {
     $waitlist->expireReservations();
-    \App\Models\ReservationWaitlist::where('status', 'waiting')->distinct()->pluck('book_detail_id')
+    ReservationWaitlist::where('status', 'waiting')->distinct()->pluck('book_detail_id')
         ->each(fn ($detailId) => $waitlist->allocate($detailId));
-    app(\App\Services\ReservationApprovalService::class)->approveDue();
+    app(ReservationApprovalService::class)->approveDue();
 })->purpose('Allocate available copies to reservation waitlists');
 
-\Illuminate\Support\Facades\Schedule::command('reservations:allocate-waitlist')->everyMinute()->withoutOverlapping();
+Schedule::command('reservations:allocate-waitlist')->everyMinute()->withoutOverlapping();
+
+Artisan::command('catalog:prune-cover-drafts', function (CatalogCoverStorage $covers) {
+    $this->info('Removed '.$covers->pruneDrafts().' expired cover draft(s).');
+})->purpose('Remove expired private catalog cover drafts');
+
+Schedule::command('catalog:prune-cover-drafts')->daily()->withoutOverlapping();

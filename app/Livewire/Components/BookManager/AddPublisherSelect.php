@@ -2,14 +2,16 @@
 
 namespace App\Livewire\Components\BookManager;
 
-use App\Models\Publisher;
+use App\Queries\CatalogLookupQuery;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class AddPublisherSelect extends Component
 {
     public ?int $publisherId = null;
+
     public string $publisherName = '';
+
     public string $selectedPublisherName = '';
 
     public function mount(?int $publisherId = null, string $publisherName = '', string $selectedPublisherName = '')
@@ -54,7 +56,7 @@ class AddPublisherSelect extends Component
 
     public function render()
     {
-        $publishers = Publisher::orderBy('name')->get();
+        $publishers = app(CatalogLookupQuery::class)->publishers(auth()->user());
 
         return view('livewire.components.book-manager.add-publisher-select', [
             'publishers' => $publishers,

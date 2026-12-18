@@ -2,18 +2,21 @@
 
 namespace App\Livewire\Components;
 
-use Illuminate\Support\Facades\Hash;
+use App\Services\AccountSecurity;
 use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Validation\ValidationException;
 use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class ChangePassword extends Component
 {
     public bool $open = false;
+
     public string $current_password = '';
+
     public string $password = '';
+
     public string $password_confirmation = '';
 
     public function mount(): void
@@ -53,8 +56,7 @@ class ChangePassword extends Component
             'current_password' => ['required', 'current_password'],
             'password' => ['required', 'confirmed', 'different:current_password', Password::min(8)->letters()->mixedCase()->numbers()],
         ]);
-        $user->forceFill(['password_hash' => Hash::make($this->password), 'password_changed_at' => now(),
-            'password_change_reminder' => false, 'setup_password_prompt' => false])->save();
+        app(AccountSecurity::class)->changePassword($user, $this->only(['current_password', 'password', 'password_confirmation']));
         RateLimiter::clear($key);
         session()->forget('password_reminder_account');
         session()->regenerate();

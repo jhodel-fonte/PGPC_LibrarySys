@@ -9,12 +9,14 @@ use App\Models\Account;
 use App\Models\CatalogImport;
 use App\Services\CatalogSpreadsheetImportService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Queue;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
-use Illuminate\Http\UploadedFile;
 use Livewire\Livewire;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 class CatalogImportProgressTest extends TestCase
@@ -30,7 +32,7 @@ class CatalogImportProgressTest extends TestCase
         try {
             $csv = fopen($csvPath, 'wb');
             fputcsv($csv, ['title', 'accession_no']);
-            $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+            $spreadsheet = new Spreadsheet;
             $sheet = $spreadsheet->getActiveSheet();
             $sheet->fromArray(['title', 'accession_no'], null, 'A1');
             for ($i = 1; $i <= 201; $i++) {
@@ -39,12 +41,12 @@ class CatalogImportProgressTest extends TestCase
                 $sheet->fromArray(['Title '.$i, $accession], null, 'A'.($i + 1));
             }
             fclose($csv);
-            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet))->save($xlsxPath);
+            (new Xlsx($spreadsheet))->save($xlsxPath);
             $spreadsheet->disconnectWorksheets();
             unset($spreadsheet, $sheet);
 
             foreach ([[$csvPath, 'test.csv'], [$xlsxPath, 'test.xlsx']] as [$path, $name]) {
-                $import = $service->review($path, $name, $user->id);
+                $import = $service->review($user, new UploadedFile($path, $name, null, null, true));
                 $this->assertSame(201, $import->total_rows);
                 $this->assertSame(200, $import->rows()->where('status', 'pending')->count());
                 $this->assertSame('invalid', $import->rows()->where('row_number', 202)->firstOrFail()->status);

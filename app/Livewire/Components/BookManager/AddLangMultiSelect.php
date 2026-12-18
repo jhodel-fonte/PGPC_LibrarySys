@@ -2,7 +2,8 @@
 
 namespace App\Livewire\Components\BookManager;
 
-use App\Models\Language;
+use App\Queries\CatalogLookupQuery;
+use App\Services\CatalogMetadata;
 use Livewire\Attributes\Modelable;
 use Livewire\Component;
 
@@ -13,20 +14,17 @@ class AddLangMultiSelect extends Component
 
     public function createAndSelectLanguage(string $name): array
     {
-        $name = trim($name);
-        if (!empty($name)) {
-            $languageRecord = Language::firstOrCreate(['lang' => $name]);
-            if (!in_array($languageRecord->lang, $this->selected)) {
-                $this->selected[] = $languageRecord->lang;
-            }
-            return ['id' => $languageRecord->id, 'name' => $languageRecord->lang];
+        $record = app(CatalogMetadata::class)->create(auth()->user(), 'language', $name);
+        if ($record && ! in_array($record['name'], $this->selected)) {
+            $this->selected[] = $record['name'];
         }
-        return [];
+
+        return $record;
     }
 
     public function render()
     {
-        $languages = Language::orderBy('lang')->get();
+        $languages = app(CatalogLookupQuery::class)->languages(auth()->user());
 
         return view('livewire.components.book-manager.add-lang-multi-select', [
             'languages' => $languages,

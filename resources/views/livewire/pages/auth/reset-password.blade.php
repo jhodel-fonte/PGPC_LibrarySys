@@ -52,29 +52,7 @@ new #[Layout('components.layouts.app')] class extends Component
             ],
         ]);
 
-        $reset = fn () => DB::transaction(fn () => Password::reset(
-            $this->only('email', 'password', 'password_confirmation', 'token'),
-            function ($user) {
-                $user->forceFill([
-                    'password_hash' => Hash::make($this->password),
-                    'remember_token' => Str::random(60),
-                    'password_changed_at' => now(),
-                    'password_change_reminder' => false,
-                    'setup_password_prompt' => false,
-                    'is_email_verified' => true,
-                    'email_verified_at' => $user->email_verified_at ?? now(),
-                ])->save();
-
-                event(new PasswordReset($user));
-            }
-        ));
-
-        $account = \App\Models\Account::where('email', $this->email)->first();
-        $status = $account ? Cache::lock('recovery-reset:'.$account->id, 60)->block(5, function () use ($account, $reset) {
-            $status = $reset();
-            if ($status === Password::PASSWORD_RESET) app(\App\Services\ContactOtp::class)->clearRecovery($account->id);
-            return $status;
-        }) : $reset();
+        $status = app(\App\Services\TokenPasswordReset::class)->reset($this->only('email', 'password', 'password_confirmation', 'token'));
 
         if ($status != Password::PASSWORD_RESET) {
             $this->addError('email', __($status));

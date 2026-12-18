@@ -3,19 +3,12 @@
 namespace App\Livewire\Pages\Dashboard;
 
 use App\Models\Account;
-use App\Models\AccountStatus;
-use App\Models\BorrowingTransaction;
-use App\Models\Fine;
-use App\Models\Student;
-use App\Models\Librarian;
-use Carbon\Carbon;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
-use Illuminate\Validation\Rule;
-use Livewire\Attributes\Computed;
-use Livewire\Attributes\Locked;
+use App\Queries\AccountOverviewQuery;
 use App\Services\AccountManagement;
+use App\Services\EmployeeRoleService;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -27,23 +20,35 @@ class UserDetails extends Component
 
     #[Locked]
     public int|string $id;
+
     public string $activeTab = 'personal'; // 'personal', 'security', 'activity'
+
     public string $borrowingFilter = 'all'; // 'all', 'active', 'returned', 'overdue'
 
     // Status management modal
     public bool $showStatusModal = false;
+
     public ?int $selectedStatusId = null;
+
     public string $statusReason = '';
 
     // Edit profile modal
     public bool $showEditModal = false;
+
     public string $editFirstName = '';
+
     public string $editMiddleName = '';
+
     public string $editLastName = '';
+
     public string $editEmail = '';
+
     public string $editContact = '';
+
     public string $editProgram = '';
+
     public string $editYearLevel = '';
+
     public string $editNote = '';
 
     public function mount($id)
@@ -57,11 +62,11 @@ class UserDetails extends Component
         $this->id = $resolvedId;
         $user = $this->user;
 
-        if (!$user) {
+        if (! $user) {
             abort(404, 'User account not found.');
         }
 
-        if (($user->trashed() || $user->student?->trashed() || $user->librarian?->trashed()) && !\App\Services\EmployeeRoleService::isAdmin()) {
+        if (($user->trashed() || $user->student?->trashed() || $user->librarian?->trashed()) && ! EmployeeRoleService::isAdmin()) {
             abort(404, 'User account not found.');
         }
 
@@ -84,13 +89,16 @@ class UserDetails extends Component
     #[Computed]
     public function user()
     {
-        return app(\App\Queries\AccountProfiles::class)->account(auth()->user(), isset($this->id) ? (int) $this->id : null);
+        return $this->readQuery()->user();
     }
 
     #[Computed]
     public function person()
     {
-        if (!$this->user) return null;
+        if (! $this->user) {
+            return null;
+        }
+
         return $this->user->role?->name === 'Librarian' ? $this->user->librarian : $this->user->student;
     }
 
@@ -100,8 +108,10 @@ class UserDetails extends Component
         $person = $this->person;
         if ($person) {
             $parts = array_filter([$person->first_name, $person->middle_name, $person->last_name]);
+
             return implode(' ', $parts);
         }
+
         return $this->user->username ?? 'N/A';
     }
 
@@ -109,8 +119,9 @@ class UserDetails extends Component
     public function initials(): string
     {
         $name = $this->fullName;
+
         return collect(explode(' ', $name))
-            ->map(fn($n) => substr($n, 0, 1))
+            ->map(fn ($n) => substr($n, 0, 1))
             ->take(2)
             ->join('');
     }
@@ -118,121 +129,37 @@ class UserDetails extends Component
     #[Computed]
     public function statuses()
     {
-        return AccountStatus::orderBy('id')->get();
+        return $this->readQuery()->statuses();
     }
 
     #[Computed]
     public function borrowingStats(): array
     {
-        if (!$this->user || !$this->user->student) {
-            return [
-                'total' => 0,
-                'active' => 0,
-                'returned' => 0,
-                'overdue' => 0,
-            ];
-        }
-
-        $studentId = $this->user->student->id;
-        $now = Carbon::now();
-
-        $total = BorrowingTransaction::where('school_id', $studentId)->count();
-        $returned = BorrowingTransaction::where('school_id', $studentId)->whereNotNull('return_date')->count();
-        $active = BorrowingTransaction::where('school_id', $studentId)
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->where('due_date', '>=', $now)
-            ->count();
-        $overdue = BorrowingTransaction::where('school_id', $studentId)
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->where('due_date', '<', $now)
-            ->count();
-
-        return [
-            'total' => $total,
-            'active' => $active,
-            'returned' => $returned,
-            'overdue' => $overdue,
-        ];
+        return $this->readQuery()->borrowingStats();
     }
 
     #[Computed]
     public function librarianStats(): array
     {
-        if (!$this->user || !$this->user->librarian) {
-            return ['issued' => 0, 'received' => 0];
-        }
-
-        $librarianId = $this->user->librarian->id;
-        return [
-            'issued' => BorrowingTransaction::where('issued_by_id', $librarianId)->count(),
-            'received' => BorrowingTransaction::where('received_by_id', $librarianId)->count(),
-        ];
+        return $this->readQuery()->librarianStats();
     }
 
     #[Computed]
     public function finesStats(): array
     {
-        if (!$this->user || !$this->user->student) {
-            return ['total' => 0, 'pending' => 0, 'paid' => 0];
-        }
-
-        $studentId = $this->user->student->id;
-        $fines = Fine::where('student_id', $studentId)->get();
-
-        $total = $fines->sum('amount');
-        $paid = $fines->where('fine_status', 'paid')->sum('amount');
-        $pending = $fines->where('fine_status', 'unpaid')->sum('amount');
-
-        return [
-            'total' => $total,
-            'pending' => max(0, $pending),
-            'paid' => $paid,
-            'count' => $fines->count(),
-        ];
+        return $this->readQuery()->finesStats();
     }
 
     #[Computed]
     public function borrowings()
     {
-        if (!$this->user || !$this->user->student) {
-            return collect();
-        }
-
-        $query = BorrowingTransaction::with([
-            'book.bookDetail.bookData',
-            'issuedBy',
-            'receivedBy',
-            'issuedCondition',
-            'returnCondition',
-            'fines',
-        ])
-        ->where('school_id', $this->user->student->id)
-        ->latest('issued_date');
-
-        $now = Carbon::now();
-
-        if ($this->borrowingFilter === 'active') {
-            $query->whereNull('return_date')->whereNull('lost_at')->where('due_date', '>=', $now);
-        } elseif ($this->borrowingFilter === 'overdue') {
-            $query->whereNull('return_date')->whereNull('lost_at')->where('due_date', '<', $now);
-        } elseif ($this->borrowingFilter === 'returned') {
-            $query->whereNotNull('return_date');
-        }
-
-        return $query->paginate(8, ['*'], 'borrowingPage');
+        return $this->readQuery()->borrowings();
     }
 
     #[Computed]
     public function fines()
     {
-        if (!$this->user || !$this->user->student) {
-            return collect();
-        }
-
-        return Fine::with(['fineType', 'transaction.book.bookDetail.bookData'])
-            ->where('student_id', $this->user->student->id)
-            ->latest()
-            ->paginate(8, ['*'], 'finesPage');
+        return $this->readQuery()->fines();
     }
 
     #[On('set-tab')]
@@ -262,9 +189,10 @@ class UserDetails extends Component
 
     public function updateStatus(): void
     {
-        $this->validate(['selectedStatusId' => 'required|integer|exists:account_statuses,id']);
+        $this->validate(['selectedStatusId' => 'required|integer|min:1']);
         app(AccountManagement::class)->setStatus(auth()->user(), (int) $this->id, $this->selectedStatusId);
         $this->showStatusModal = false;
+        $this->backendQuery = null;
         unset($this->user);
         $this->dispatch('toast', message: 'Account status updated.', type: 'success');
     }
@@ -304,6 +232,7 @@ class UserDetails extends Component
             'note' => $this->editNote,
         ]);
         $this->showEditModal = false;
+        $this->backendQuery = null;
         unset($this->user);
         $this->dispatch('toast', message: 'Profile updated successfully.', type: 'success');
     }
@@ -319,6 +248,7 @@ class UserDetails extends Component
     public function toggleEmailVerification(): void
     {
         app(AccountManagement::class)->toggleEmailVerification(auth()->user(), (int) $this->id);
+        $this->backendQuery = null;
         unset($this->user);
         $this->dispatch('toast', message: 'Email verification updated.', type: 'success');
     }
@@ -334,5 +264,20 @@ class UserDetails extends Component
                 'subpage' => $isLibrarian ? 'Librarian Profile' : 'Student Profile',
                 'activepageRoute' => 'admin.user-management',
             ]);
+    }
+
+    private ?AccountOverviewQuery $backendQuery = null;
+
+    private array $backendFilters = [];
+
+    private function readQuery(): AccountOverviewQuery
+    {
+        $filters = $this->only(['id', 'borrowingFilter']);
+        if ($this->backendQuery === null || $filters !== $this->backendFilters) {
+            $this->backendFilters = $filters;
+            $this->backendQuery = new AccountOverviewQuery(auth()->user(), $filters);
+        }
+
+        return $this->backendQuery;
     }
 }

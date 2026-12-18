@@ -2,10 +2,9 @@
 
 namespace App\Livewire\Pages\Dashboard;
 
-use App\Models\SystemSetting;
-use App\Services\AuditTrail;
 use App\Services\EmployeeRoleService;
 use App\Services\LibrarySettings;
+use App\Services\LibrarySettingsEditor;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -53,16 +52,8 @@ class Settings extends Component
             'values.reminder_days' => 'required|integer|min:1|max:365',
         ]);
 
-        AuditTrail::transaction('System settings changed', function () use ($validated) {
-            foreach (self::KEYS as $field => $key) {
-                $value = $validated['values'][$field];
-                if ((string) $value === (string) $this->originalValues[$field]) {
-                    continue;
-                }
-                $serialized = $field === 'auto_approve' ? ($value ? '1' : '0') : (string) $value;
-                SystemSetting::updateOrCreate(['setting_key' => $key], ['setting_value' => $serialized, 'setting_type' => $field === 'auto_approve' ? 'boolean' : 'integer', 'is_critical' => false]);
-            }
-        });
+        $changed = array_filter($validated['values'], fn ($value, $field) => (string) $value !== (string) ($this->originalValues[$field] ?? ''), ARRAY_FILTER_USE_BOTH);
+        app(LibrarySettingsEditor::class)->save(auth()->user(), $changed);
         $this->loadValues();
         $this->dispatch('toast', message: 'Settings saved.', type: 'success');
     }
@@ -71,7 +62,7 @@ class Settings extends Component
     {
         abort_unless(EmployeeRoleService::canManageSettings(), 403);
         abort_unless(isset(self::KEYS[$field]), 404);
-        AuditTrail::transaction('System setting reset', fn () => SystemSetting::where('setting_key', self::KEYS[$field])->get()->each->delete());
+        app(LibrarySettingsEditor::class)->reset(auth()->user(), $field);
         $this->values[$field] = config('settings.'.self::KEYS[$field]);
         $this->originalValues[$field] = $this->values[$field];
         $this->resetErrorBag('values.'.$field);

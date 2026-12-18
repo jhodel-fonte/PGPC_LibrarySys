@@ -3,40 +3,46 @@
 namespace App\Livewire\Forms;
 
 use App\Models\Account;
-use App\Models\Librarian;
-use App\Models\Permission;
 use App\Models\Role;
+use App\Queries\AccountProfiles;
+use App\Services\EmployeeRoleService;
+use App\Services\StaffAccountEditor;
+use App\Services\StaffAccountValidation;
 use App\Traits\SanitizesRequestInput;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
-use Livewire\Component;
 use Livewire\Attributes\Locked;
+use Livewire\Component;
 use Livewire\WithFileUploads;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class EditLibrarianForm extends Component
 {
-    use WithFileUploads, SanitizesRequestInput;
+    use SanitizesRequestInput, WithFileUploads;
 
     #[Locked]
     public int|string $userId;
+
     #[Locked]
     public ?int $librarianId = null;
 
     // Personal Information
     public string $firstName = '';
+
     public ?string $middleName = '';
+
     public string $lastName = '';
+
     public ?string $contactNum = '';
 
     // Account & Credentials
     public string $email = '';
+
     public string $schoolIdNumber = '';
 
     // Role & Permissions
     public string $role = '';
+
     public array $permissions = [
         // Cataloging
         'view_catalog' => false,
@@ -64,7 +70,9 @@ class EditLibrarianForm extends Component
 
     // Profile Photo
     public $photo = null;
+
     public ?string $existingPhotoUrl = null;
+
     public bool $removeExistingPhoto = false;
 
     // UI state
@@ -73,18 +81,14 @@ class EditLibrarianForm extends Component
     public function mount($userId): void
     {
         $this->userId = $userId;
-        $account = Account::withTrashed()->with([
-            'librarian' => fn($q) => $q->withTrashed(),
-            'role',
-            'permissions',
-        ])->findOrFail($this->userId);
+        $account = app(AccountProfiles::class)->editable(auth()->user(), (int) $this->userId, 'librarian');
         $librarian = $account->librarian;
 
         if (! $librarian) {
             abort(404, 'Librarian record not found for this user account.');
         }
 
-        if (($account->trashed() || $librarian->trashed()) && !\App\Services\EmployeeRoleService::isAdmin()) {
+        if (($account->trashed() || $librarian->trashed()) && ! EmployeeRoleService::isAdmin()) {
             abort(404, 'Librarian record not found for this user account.');
         }
 
@@ -122,26 +126,9 @@ class EditLibrarianForm extends Component
 
     public function rules(): array
     {
-        $maxSetting = config('settings.user_images.max_size', config('settings.user_image_max_size', '5MB'));
-        $maxKb = $this->parseSizeToKilobytes($maxSetting);
+        $validation = app(StaffAccountValidation::class);
 
-        return [
-            // Personal Information
-            'firstName' => ['required', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'middleName' => ['nullable', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'lastName' => ['required', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'contactNum' => ['nullable', 'string', 'regex:/^[0-9+\-\s()]{7,20}$/'],
-            'email' => ['required', 'string', 'email:rfc', 'max:255', Rule::unique('accounts', 'email')->ignore($this->userId)],
-
-            // Staff Identification & Role
-            'schoolIdNumber' => ['required', 'string', 'max:50', Rule::unique('librarians', 'school_id_number')->ignore($this->librarianId)],
-            'role' => ['required', 'string', Rule::in(['librarian', 'librarian_head', 'head_librarian'])],
-            'permissions' => ['array'],
-            'permissions.*' => ['boolean'],
-
-            // Profile Picture
-            'photo' => ['nullable', 'image', 'mimes:png,jpg,jpeg,webp', "max:{$maxKb}"],
-        ];
+        return $validation->formatOnly($validation->librarianUpdate($this->all()));
     }
 
     protected function messages(): array
@@ -207,82 +194,22 @@ class EditLibrarianForm extends Component
 
     public function save()
     {
-        $account = Account::findOrFail($this->userId);
-        app(\App\Services\AccountManagement::class)->authorize(auth()->user(), $account, 'edit');
-        $librarian = $account->librarian()->findOrFail($this->librarianId);
-
-        $this->authorize('update', $librarian);
-
         $this->errorMessage = '';
-        $this->sanitizeInputs();
-
         try {
-            $this->validate();
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            $firstField = array_key_first($e->errors());
-            $firstMessage = $e->validator->errors()->first();
-            $this->dispatch('scroll-to-error', field: $firstField, message: $firstMessage);
-            $this->setErrorBag($e->validator->errors());
-            $this->dispatch('open-modal', title: 'Unable to save changes', message: $firstMessage ?: 'Please check required fields.', type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
-            return;
-        }
+            $account = app(StaffAccountEditor::class)->updateLibrarian(auth()->user(), (int) $this->userId, $this->all());
+            session()->flash('status', 'Profile updated successfully.');
+            session()->flash('successMessage', 'Profile updated successfully.');
 
-        $disk = config('settings.user_images.disk', 'public');
-        $oldPhoto = $librarian->getRawOriginal('image_url');
-        $imagePathToSave = $oldPhoto;
-        $newPhoto = null;
-        $committed = false;
-
-        try {
-            $targetRoleName = ($this->role === 'librarian_head' || $this->role === 'head_librarian')
-                ? 'Head Librarian'
-                : 'Librarian';
-
-            if ($this->photo) {
-                $configuredDir = config('settings.profile_image_dir.librarian', '/storage/image/profile/librarian/');
-                $diskDir = trim(preg_replace('#^/?storage/#', '', $configuredDir), '/');
-                if (empty($diskDir)) {
-                    $diskDir = 'image/profile/librarian';
-                }
-
-                Storage::disk($disk)->makeDirectory($diskDir);
-                $storedPath = $this->photo->store($diskDir, $disk);
-                if (! $storedPath) throw new \RuntimeException('The photo could not be saved.');
-
-                if ($storedPath) {
-                    $imagePathToSave = $storedPath;
-                    $newPhoto = $storedPath;
-                }
-            } elseif ($this->removeExistingPhoto) {
-                $imagePathToSave = null;
-            }
-
-            app(\App\Services\AccountManagement::class)->updateProfile(auth()->user(), (int) $account->id, [
-                'first_name' => $this->firstName, 'middle_name' => $this->middleName ?: null,
-                'last_name' => $this->lastName, 'contact_num' => $this->contactNum ?: null,
-                'email' => $this->email, 'school_id_number' => $this->schoolIdNumber, 'image_url' => $imagePathToSave,
-                'role' => $targetRoleName, 'permissions' => $this->permissions,
-            ], true);
-
-            $committed = true;
-            if ($oldPhoto && $oldPhoto !== $imagePathToSave) {
-                try { if (! Storage::disk($disk)->delete($oldPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
-            }
-
-            $librarian->refresh();
-            $fullName = e(trim("{$librarian->first_name} {$librarian->last_name}"));
-            session()->flash('status', "Librarian profile for {$fullName} ({$librarian->school_id_number}) updated successfully.");
-
-            $prefix = request()->is('librarian*') ? 'librarian.' : 'admin.';
-            return $this->redirect(route($prefix . 'user-details', $account->encrypted_id), navigate: true);
-        } catch (\Throwable $e) {
-            if (! $committed && $newPhoto) {
-                try { if (! Storage::disk($disk)->delete($newPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
-            }
-            Log::error('Failed to update librarian: ' . $e->getMessage(), ['exception' => $e]);
-            $this->errorMessage = 'Failed to update librarian profile. ' . $e->getMessage();
-            $this->dispatch('scroll-to-error', field: 'error-banner', message: $this->errorMessage);
-            $this->dispatch('open-modal', title: 'Unable to save changes', message: 'Failed to update librarian profile. Please try again.', type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
+            return $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-details', $account->encrypted_id), navigate: true);
+        } catch (ValidationException $exception) {
+            $this->setErrorBag($exception->validator->errors());
+            $this->dispatch('open-modal', title: 'Please review the form', message: $exception->validator->errors()->first(), type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
+        } catch (HttpExceptionInterface $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            report($exception);
+            $this->errorMessage = 'The account could not be saved. Please try again.';
+            $this->dispatch('toast', message: $this->errorMessage, type: 'error');
         }
     }
 

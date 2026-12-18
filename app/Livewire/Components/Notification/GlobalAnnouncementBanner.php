@@ -2,13 +2,13 @@
 
 namespace App\Livewire\Components\Notification;
 
+use App\Queries\AnnouncementQuery;
 use Livewire\Component;
-use App\Models\GlobalAnnouncement;
-use Carbon\Carbon;
 
 class GlobalAnnouncementBanner extends Component
 {
     public $announcements = [];
+
     public $dismissed = [];
 
     public function mount()
@@ -16,18 +16,9 @@ class GlobalAnnouncementBanner extends Component
         $this->loadAnnouncements();
     }
 
-    public function loadAnnouncements()
+    public function loadAnnouncements(): void
     {
-        $now = Carbon::now();
-        $this->announcements = GlobalAnnouncement::where('status', 'Enabled')
-            ->where(function($query) use ($now) {
-                $query->whereNull('starts_at')->orWhere('starts_at', '<=', $now);
-            })
-            ->where(function($query) use ($now) {
-                $query->whereNull('ends_at')->orWhere('ends_at', '>=', $now);
-            })
-            ->get()
-            ->toArray();
+        $this->announcements = app(AnnouncementQuery::class)->active();
     }
 
     public function dismiss($id)

@@ -2,17 +2,32 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Forms\AddBookForm;
+use App\Livewire\Pages\Dashboard\BookManager;
+use App\Models\Account;
+use App\Models\Book;
+use App\Models\BookCondition;
 use App\Models\BookData;
 use App\Models\BookDetail;
 use App\Models\BookType;
 use App\Models\Language;
 use App\Models\Publisher;
+use App\Queries\CatalogListQuery;
+use App\Services\CatalogDeletionService;
+use App\Services\ExtractMarcData;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class PeriodicalIssueTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->actingAs(Account::whereHas('librarian')->firstOrFail());
+    }
 
     public function test_public_periodical_issues_share_a_title_and_keep_separate_policies(): void
     {
@@ -28,6 +43,7 @@ class PeriodicalIssueTest extends TestCase
         $this->assertSame(7, $second->periodicalIssue->loan_days);
         $this->assertSame(2, BookDetail::publicCatalog()->where('book_data_id', $title->id)->count());
     }
+
     public function test_deleting_one_issue_preserves_other_issues_and_records(): void
     {
         $title = BookData::create(['book_title' => 'Test Journal', 'language_id' => Language::query()->value('id')]);
@@ -36,23 +52,23 @@ class PeriodicalIssueTest extends TestCase
         $second = BookDetail::create($attributes);
         $first->periodicalIssue()->create(['issue_number' => '1']);
         $second->periodicalIssue()->create(['issue_number' => '2']);
-        $condition = \App\Models\BookCondition::query()->value('id');
-        $copy1 = \App\Models\Book::create(['book_detail_id' => $first->id, 'book_condition_id' => $condition, 'accession_number' => 'ISSUE-1', 'status' => 'available']);
-        $copy2 = \App\Models\Book::create(['book_detail_id' => $second->id, 'book_condition_id' => $condition, 'accession_number' => 'ISSUE-2', 'status' => 'available']);
+        $condition = BookCondition::query()->value('id');
+        $copy1 = Book::create(['book_detail_id' => $first->id, 'book_condition_id' => $condition, 'accession_number' => 'ISSUE-1', 'status' => 'available']);
+        $copy2 = Book::create(['book_detail_id' => $second->id, 'book_condition_id' => $condition, 'accession_number' => 'ISSUE-2', 'status' => 'available']);
 
-        app(\App\Services\CatalogDeletionService::class)->delete('issue', [$first->id], false);
+        app(CatalogDeletionService::class)->delete(auth()->user(), 'issue', [$first->id], false);
         $this->assertTrue($first->fresh()->trashed());
         $this->assertTrue($copy1->fresh()->trashed());
         $this->assertNotNull(BookDetail::find($second->id));
-        $this->assertNotNull(\App\Models\Book::find($copy2->id));
+        $this->assertNotNull(Book::find($copy2->id));
         $this->assertNotNull($title->fresh());
         $this->assertDatabaseHas('periodical_issues', ['book_detail_id' => $first->id]);
     }
 
     public function test_marc_import_creates_issues_under_one_title(): void
     {
-        $service = app(\App\Services\ExtractMarcData::class);
-        $result = $service->importRecords([
+        $service = app(ExtractMarcData::class);
+        $result = $service->importRecords(auth()->user(), [
             ['title' => 'MARC Journal', 'catalog_kind' => 'journal', 'issn' => '1234-5678', 'issue_label' => 'Issue 1'],
             ['title' => 'MARC Journal', 'catalog_kind' => 'journal', 'issn' => '1234-5678', 'issue_label' => 'Issue 2'],
         ], ['accession_prefix' => 'MARCTEST-', 'start_accession_number' => 1]);
@@ -62,9 +78,10 @@ class PeriodicalIssueTest extends TestCase
         $this->assertDatabaseHas('periodical_issues', ['issue_label' => 'Issue 1']);
         $this->assertDatabaseHas('periodical_issues', ['issue_label' => 'Issue 2']);
     }
+
     public function test_add_form_shows_fields_for_the_selected_catalog_type(): void
     {
-        $form = \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class);
+        $form = Livewire::test(AddBookForm::class);
         $form->assertSee('Book Title')->assertSee('Auto-Fill');
         $form->set('catalogKind', 'journal')->assertSee('Journal Title')->assertSee('Issue number')
             ->assertSee('Publisher')->assertSee('Save Journal')->assertDontSee('Asset metadata')->assertDontSee('Auto-Fill');
@@ -72,10 +89,11 @@ class PeriodicalIssueTest extends TestCase
         $form->set('catalogKind', 'equipment')->assertSee('Item Name')->assertSee('Asset metadata')
             ->assertSee('Save Physical Item')->assertDontSee('Issue number');
     }
+
     public function test_catalog_form_saves_each_item_type_and_issue_details(): void
     {
         foreach (['book', 'equipment', 'magazine', 'journal'] as $kind) {
-            $form = \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+            $form = Livewire::test(AddBookForm::class)
                 ->set('catalogKind', $kind)
                 ->set('bookTitle', 'Test '.$kind)
                 ->set('accessionNumber', 'TEST-'.$kind)
@@ -96,7 +114,7 @@ class PeriodicalIssueTest extends TestCase
 
     public function test_submit_shows_validation_modal_and_preserves_entered_values(): void
     {
-        \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        Livewire::test(AddBookForm::class)
             ->set('bookTitle', 'Unfinished title')
             ->call('submit')
             ->assertSet('showFeedback', true)
@@ -107,7 +125,7 @@ class PeriodicalIssueTest extends TestCase
 
     public function test_book_cannot_be_saved_without_an_author(): void
     {
-        \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        Livewire::test(AddBookForm::class)
             ->set('bookTitle', 'Missing author')->set('accessionNumber', 'NO-AUTHOR')->set('callNumber', 'TEST')
             ->call('save')->assertHasErrors(['authorSearch']);
         $this->assertDatabaseMissing('books', ['accession_number' => 'NO-AUTHOR']);
@@ -115,7 +133,7 @@ class PeriodicalIssueTest extends TestCase
 
     public function test_periodical_requires_issue_identifier_and_valid_issn_format(): void
     {
-        $form = \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        $form = Livewire::test(AddBookForm::class)
             ->set('catalogKind', 'journal')->set('bookTitle', 'Test journal')
             ->set('accessionNumber', 'VALIDATION-1')->set('issn', 'invalid');
         $form->call('save')->assertHasErrors(['issn', 'issueNumber']);
@@ -125,7 +143,7 @@ class PeriodicalIssueTest extends TestCase
 
     public function test_switching_item_type_does_not_save_or_validate_inapplicable_fields(): void
     {
-        \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        Livewire::test(AddBookForm::class)
             ->set('catalogKind', 'journal')->set('issueDate', 'not-a-date')
             ->set('catalogKind', 'equipment')->set('bookTitle', 'Microscope')
             ->set('accessionNumber', 'TYPE-SWITCH')->set('issueDate', 'not-a-date')
@@ -145,7 +163,7 @@ class PeriodicalIssueTest extends TestCase
         $title = BookData::create(['book_title' => 'Existing journal', 'language_id' => Language::query()->value('id')]);
         $detail = BookDetail::create(['book_data_id' => $title->id, 'catalog_kind' => 'journal', 'format' => 'Journal', 'call_number' => 'TEST', 'book_type_id' => BookType::query()->value('id'), 'publisher_id' => Publisher::query()->value('id')]);
         $detail->periodicalIssue()->create(['issue_number' => '2']);
-        \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        Livewire::test(AddBookForm::class)
             ->set('catalogKind', 'journal')->set('periodicalTitleId', $title->id)
             ->set('accessionNumber', 'DUPLICATE-ISSUE')->set('issueNumber', '2')
             ->call('submit')->assertHasErrors(['issueNumber'])->assertSee('Add another copy');
@@ -154,7 +172,7 @@ class PeriodicalIssueTest extends TestCase
 
     public function test_physical_item_does_not_receive_book_metadata_defaults(): void
     {
-        \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        Livewire::test(AddBookForm::class)
             ->set('catalogKind', 'equipment')->set('bookTitle', 'Calculator')
             ->set('accessionNumber', 'EQUIPMENT-1')->call('submit')->assertHasNoErrors()->assertSet('showFeedback', true);
         $detail = BookDetail::where('catalog_kind', 'equipment')->whereHas('bookData', fn ($q) => $q->where('book_title', 'Calculator'))->firstOrFail();
@@ -168,7 +186,7 @@ class PeriodicalIssueTest extends TestCase
         $title = BookData::create(['book_title' => 'Existing journal', 'subtitle' => 'Original subtitle', 'language_id' => Language::query()->value('id')]);
         $publisher = Publisher::firstOrCreate(['name' => 'Journal publisher']);
         BookDetail::create(['book_data_id' => $title->id, 'catalog_kind' => 'journal', 'format' => 'Journal', 'call_number' => 'TEST', 'book_type_id' => BookType::query()->value('id'), 'publisher_id' => $publisher->id]);
-        \Livewire\Livewire::test(\App\Livewire\Forms\AddBookForm::class)
+        Livewire::test(AddBookForm::class)
             ->set('catalogKind', 'journal')->set('periodicalTitleId', $title->id)
             ->assertSet('publisherId', $publisher->id)->assertDontSee('Subtitle')
             ->set('accessionNumber', 'EXISTING-ISSUE')->set('issueLabel', 'Spring')
@@ -176,15 +194,20 @@ class PeriodicalIssueTest extends TestCase
         $this->assertSame('Original subtitle', $title->fresh()->subtitle);
         $this->assertDatabaseHas('book_details', ['book_data_id' => $title->id, 'publisher_id' => $publisher->id]);
     }
+
     public function test_catalog_filters_separate_issues_and_physical_items(): void
     {
         foreach (['book', 'equipment', 'magazine', 'journal'] as $kind) {
             $title = BookData::create(['book_title' => 'Filter '.$kind, 'language_id' => Language::query()->value('id')]);
             $detail = BookDetail::create(['book_data_id' => $title->id, 'catalog_kind' => $kind, 'format' => 'Book', 'call_number' => 'TEST', 'book_type_id' => BookType::query()->value('id'), 'publisher_id' => Publisher::query()->value('id')]);
-            \App\Models\Book::create(['book_detail_id' => $detail->id, 'book_condition_id' => \App\Models\BookCondition::query()->value('id'), 'accession_number' => 'FILTER-'.$kind, 'status' => 'available']);
+            Book::create(['book_detail_id' => $detail->id, 'book_condition_id' => BookCondition::query()->value('id'), 'accession_number' => 'FILTER-'.$kind, 'status' => 'available']);
         }
-        $manager = new class extends \App\Livewire\Pages\Dashboard\BookManager {
-            public function accessions(): array { return $this->buildQuery()->where('books.accession_number', 'like', 'FILTER-%')->pluck('books.accession_number')->sort()->values()->all(); }
+        $manager = new class extends BookManager
+        {
+            public function accessions(): array
+            {
+                return collect((new CatalogListQuery(auth()->user(), $this->only(['inventoryView', 'catalogFilter']) + ['perPage' => 100]))->data()['books']->items())->pluck('accession_number')->filter(fn ($value) => str_starts_with($value, 'FILTER-'))->sort()->values()->all();
+            }
         };
         $manager->inventoryView = 'Copies';
         $this->assertCount(4, $manager->accessions());
@@ -193,16 +216,17 @@ class PeriodicalIssueTest extends TestCase
             $this->assertSame(['FILTER-'.$kind], $manager->accessions());
         }
     }
+
     public function test_catalog_detail_modal_displays_fields_for_each_type(): void
     {
         $title = BookData::create(['book_title' => 'Example item', 'language_id' => Language::query()->value('id')]);
         $attributes = ['book_data_id' => $title->id, 'format' => 'Book', 'call_number' => 'TEST', 'book_type_id' => BookType::query()->value('id'), 'publisher_id' => Publisher::query()->value('id')];
         $journal = BookDetail::create($attributes + ['catalog_kind' => 'journal', 'issn' => '1234-5678']);
         $journal->periodicalIssue()->create(['volume' => '8', 'issue_number' => '2', 'borrowable' => false]);
-        \Livewire\Livewire::test(\App\Livewire\Pages\Dashboard\BookDetail::class)->call('loadBookDetail', $journal->id)
+        Livewire::test(\App\Livewire\Pages\Dashboard\BookDetail::class)->call('loadBookDetail', $journal->id)
             ->assertSee('Journal')->assertSee('1234-5678')->assertSee('Issue Number')->assertSee('Library use only')->assertDontSee('Manufacturer / Brand');
         $item = BookDetail::create($attributes + ['catalog_kind' => 'equipment', 'manufacturer' => 'Example Maker']);
-        \Livewire\Livewire::test(\App\Livewire\Pages\Dashboard\BookDetail::class)->call('loadBookDetail', $item->id)
+        Livewire::test(\App\Livewire\Pages\Dashboard\BookDetail::class)->call('loadBookDetail', $item->id)
             ->assertSee('Physical Item')->assertSee('Example Maker')->assertSee('Package Contents')->assertDontSee('Issue Number');
     }
 }

@@ -2,11 +2,10 @@
 
 namespace App\Livewire\Components\BookManager;
 
+use App\Services\CatalogImportActions;
 use App\Services\ExtractMarcData;
-use App\Models\CatalogImport;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\Log;
 use Livewire\Attributes\On;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -20,18 +19,25 @@ class MarcUpload extends Component
 
     // Active tab and search filter
     public string $activeTab = 'all'; // 'all', 'ready', 'warnings'
+
     public string $search = '';
+
     public int $perPage = 10; // 10, 25, 50, 100
 
     // Selected record IDs for cataloging
     public array $selectedRecords = [];
+
     public bool $selectAll = false;
 
     // Configuration passed from parent or defaults
     public string $defaultCollection = 'General Circulation';
+
     public int $defaultCopies = 1;
+
     public string $accessionPrefix = 'PGPC-2026-';
+
     public int $startAccessionNumber = 1042;
+
     public string $duplicatePolicy = 'skip';
 
     // File Summary Info
@@ -48,10 +54,12 @@ class MarcUpload extends Component
 
     // Raw MARC Tag Modal
     public ?array $activeRecordModal = null;
+
     public bool $showMarcModal = false;
 
     // Import action state
     public bool $importCompleted = false;
+
     public int $importedCount = 0;
 
     /**
@@ -80,7 +88,7 @@ class MarcUpload extends Component
         $service = app(ExtractMarcData::class);
         $allRecords = [];
 
-        if (!empty($this->importKey)) {
+        if (! empty($this->importKey)) {
             $cached = $service->getCachedRecords($this->importKey);
             if ($cached && isset($cached['records']) && is_array($cached['records'])) {
                 $allRecords = $cached['records'];
@@ -94,7 +102,7 @@ class MarcUpload extends Component
             $allRecords = $this->records;
         }
 
-        if ($fileSummary !== null && !empty($fileSummary)) {
+        if ($fileSummary !== null && ! empty($fileSummary)) {
             $this->fileSummary = $fileSummary;
         }
 
@@ -106,10 +114,10 @@ class MarcUpload extends Component
 
         // Auto-select records marked 'ready'
         $readyIds = array_map(
-            fn($r) => (string)$r['id'],
-            array_filter($allRecords, fn($r) => ($r['status'] ?? '') === 'ready')
+            fn ($r) => (string) $r['id'],
+            array_filter($allRecords, fn ($r) => ($r['status'] ?? '') === 'ready')
         );
-        $this->selectedRecords = !empty($readyIds) ? $readyIds : array_map(fn($r) => (string)$r['id'], $allRecords);
+        $this->selectedRecords = ! empty($readyIds) ? $readyIds : array_map(fn ($r) => (string) $r['id'], $allRecords);
     }
 
     /**
@@ -121,15 +129,17 @@ class MarcUpload extends Component
             return $this->memoizedRecords;
         }
 
-        if (!empty($this->importKey)) {
+        if (! empty($this->importKey)) {
             $cached = app(ExtractMarcData::class)->getCachedRecords($this->importKey);
             if ($cached && isset($cached['records']) && is_array($cached['records'])) {
                 $this->memoizedRecords = $cached['records'];
+
                 return $this->memoizedRecords;
             }
         }
 
         $this->memoizedRecords = $this->records;
+
         return $this->memoizedRecords;
     }
 
@@ -140,7 +150,7 @@ class MarcUpload extends Component
     {
         $this->memoizedRecords = $records;
 
-        if (!empty($this->importKey)) {
+        if (! empty($this->importKey)) {
             app(ExtractMarcData::class)->updateCachedRecords(
                 $this->importKey,
                 $records,
@@ -182,7 +192,7 @@ class MarcUpload extends Component
     public function toggleSelectAll(): void
     {
         $filtered = $this->filteredRecords;
-        $filteredIds = array_map(fn($r) => (string)$r['id'], $filtered);
+        $filteredIds = array_map(fn ($r) => (string) $r['id'], $filtered);
 
         if (empty($filteredIds)) {
             return;
@@ -207,10 +217,10 @@ class MarcUpload extends Component
     public function selectOnlyReady(): void
     {
         $all = $this->getAllRecords();
-        $ready = array_filter($all, fn($r) => ($r['status'] ?? '') === 'ready');
-        $this->selectedRecords = array_values(array_map(fn($r) => (string)$r['id'], $ready));
+        $ready = array_filter($all, fn ($r) => ($r['status'] ?? '') === 'ready');
+        $this->selectedRecords = array_values(array_map(fn ($r) => (string) $r['id'], $ready));
 
-        $filteredIds = array_map(fn($r) => (string)$r['id'], $this->filteredRecords);
+        $filteredIds = array_map(fn ($r) => (string) $r['id'], $this->filteredRecords);
         $this->selectAll = count($filteredIds) > 0 && empty(array_diff($filteredIds, $this->selectedRecords));
     }
 
@@ -221,9 +231,10 @@ class MarcUpload extends Component
     {
         $all = $this->getAllRecords();
         foreach ($all as $r) {
-            if ((string)$r['id'] === (string)$recordId) {
+            if ((string) $r['id'] === (string) $recordId) {
                 $this->activeRecordModal = $r;
                 $this->showMarcModal = true;
+
                 return;
             }
         }
@@ -244,10 +255,10 @@ class MarcUpload extends Component
     public function removeRecord(string $recordId): void
     {
         $all = $this->getAllRecords();
-        $updated = array_values(array_filter($all, fn($r) => (string)$r['id'] !== (string)$recordId));
+        $updated = array_values(array_filter($all, fn ($r) => (string) $r['id'] !== (string) $recordId));
         $this->saveAllRecords($updated);
 
-        $this->selectedRecords = array_values(array_filter($this->selectedRecords, fn($id) => (string)$id !== (string)$recordId));
+        $this->selectedRecords = array_values(array_filter($this->selectedRecords, fn ($id) => (string) $id !== (string) $recordId));
         $this->recalculateCounts($updated);
 
         $this->dispatch('show-toast', [
@@ -264,8 +275,8 @@ class MarcUpload extends Component
     {
         $records = $records ?? $this->getAllRecords();
         $this->fileSummary['total_parsed'] = count($records);
-        $this->fileSummary['ready_count'] = count(array_filter($records, fn($r) => ($r['status'] ?? '') === 'ready'));
-        $this->fileSummary['warnings_count'] = count(array_filter($records, fn($r) => ($r['status'] ?? '') === 'warning'));
+        $this->fileSummary['ready_count'] = count(array_filter($records, fn ($r) => ($r['status'] ?? '') === 'ready'));
+        $this->fileSummary['warnings_count'] = count(array_filter($records, fn ($r) => ($r['status'] ?? '') === 'warning'));
     }
 
     /**
@@ -278,38 +289,19 @@ class MarcUpload extends Component
             $this->dispatch('show-toast', [
                 'type' => 'error',
                 'title' => 'No Records Selected',
-                'message' => 'Please select at least one record to import into the library collection.'
+                'message' => 'Please select at least one record to import into the library collection.',
             ]);
+
             return;
         }
 
         abort_unless(auth()->check(), 403);
 
         try {
-            $import = DB::transaction(function () use ($selected) {
-                $import = CatalogImport::create([
-                    'uploaded_by' => auth()->id(),
-                    'source_file_name' => $this->fileSummary['name'] ?? 'MARC import',
-                    'source_file_path' => '',
-                    'source_type' => 'marc',
-                    'status' => 'reviewing',
-                    'total_rows' => count($selected),
-                    'imported_rows' => 0,
-                    'failed_rows' => 0,
-                    'summary' => ['options' => [
-                        'default_collection' => $this->defaultCollection,
-                        'default_copies' => max(1, $this->defaultCopies),
-                        'accession_prefix' => $this->accessionPrefix,
-                        'start_accession_number' => $this->startAccessionNumber,
-                        'duplicate_policy' => $this->duplicatePolicy,
-                    ]],
-                ]);
-                foreach ($selected as $index => $record) {
-                    $record['author'] = $record['authors'] ?? '';
-                    $import->rows()->create(['row_number' => $index + 1, 'raw_data' => $record, 'status' => 'pending']);
-                }
-                return $import;
-            });
+            $import = app(CatalogImportActions::class)->stageMarc(auth()->user(), $selected, $this->fileSummary['name'] ?? 'MARC import', [
+                'default_collection' => $this->defaultCollection, 'default_copies' => max(1, $this->defaultCopies),
+                'accession_prefix' => $this->accessionPrefix, 'start_accession_number' => $this->startAccessionNumber, 'duplicate_policy' => $this->duplicatePolicy,
+            ]);
             $this->dispatch('marc-import-ready', importId: $import->id);
         } catch (\Throwable $exception) {
             Log::error('Could not prepare MARC import.', ['exception' => $exception]);
@@ -350,7 +342,7 @@ class MarcUpload extends Component
             }
 
             // Search filter
-            if (!empty($this->search)) {
+            if (! empty($this->search)) {
                 $term = strtolower(trim($this->search));
                 $inTitle = str_contains(strtolower($r['title'] ?? ''), $term);
                 $inAuthor = str_contains(strtolower($r['authors'] ?? ''), $term);

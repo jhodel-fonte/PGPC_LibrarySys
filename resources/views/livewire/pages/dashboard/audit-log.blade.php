@@ -3,6 +3,10 @@
         <h1 class="text-2xl font-bold text-[#102B70]">Logs</h1>
         <p class="mt-1 text-sm text-slate-600">Review recorded library activity. Times are shown in Philippine time.</p>
     </div>
+    <div class="flex flex-wrap gap-3">
+        <label class="text-sm font-medium text-slate-700">Category<select wire:model.live="category" class="ml-2 rounded-lg border-slate-300"><option value="">All categories</option><option value="business">Business</option><option value="authentication">Authentication</option><option value="security">Security</option></select></label>
+        <label class="text-sm font-medium text-slate-700">Outcome<select wire:model.live="outcome" class="ml-2 rounded-lg border-slate-300"><option value="">All outcomes</option><option value="success">Success</option><option value="failed">Failed</option><option value="denied">Denied</option></select></label>
+    </div>
     <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <label class="text-sm font-medium text-slate-700">Librarian or actor<input wire:model.live.debounce.400ms="actor" type="search" class="mt-1 w-full rounded-lg border-slate-300" placeholder="Search actor"></label>
         <label class="text-sm font-medium text-slate-700">Action<input wire:model.live.debounce.400ms="action" type="search" class="mt-1 w-full rounded-lg border-slate-300" placeholder="e.g. book.created"></label>

@@ -5,15 +5,22 @@ namespace Tests\Feature;
 use App\Livewire\Pages\Dashboard\AiAnalytics;
 use App\Models\MlEvaluationRun;
 use App\Services\RecommendationService;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Mockery;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class AiAnalyticsLatestEvaluationTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->actingAs(StaffActor::make());
+    }
+
     public function test_history_is_used_when_latest_endpoint_has_no_metrics(): void
     {
         Schema::dropIfExists('ml_evaluation_runs');

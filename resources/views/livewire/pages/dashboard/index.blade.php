@@ -14,6 +14,7 @@
         {{-- KPI Summary Cards --}}
         <livewire:components.dashboard.live-kpis />
 
+        @if($canViewCirculation)
         <!-- Middle Row: 3 Diagram Cards (Multiple Series, Donut, Grouped Bars) -->
         <div class="dashboard-charts grid gap-5 items-stretch">
             
@@ -100,5 +101,6 @@
                 <x-dashboard.most-borrowed-titles :titles="$mostBorrowedTitles" />
             </div>
         </div>
+        @endif
     </div>
 </div>

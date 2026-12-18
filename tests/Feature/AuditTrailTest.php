@@ -2,10 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Pages\Dashboard\AuditLog;
 use App\Models\Account;
 use App\Models\Book;
 use App\Models\Role;
-use App\Livewire\Pages\Dashboard\AuditLog;
 use App\Services\AuditTrail;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -18,26 +18,41 @@ class AuditTrailTest extends TestCase
     {
         parent::setUp();
         Schema::create('accounts', function (Blueprint $table) {
-            $table->id(); $table->string('username'); $table->string('password_hash')->nullable();
-            $table->string('ml_user_token')->nullable(); $table->unsignedBigInteger('role_id')->nullable();
-            $table->unsignedBigInteger('status_id')->nullable(); $table->softDeletes(); $table->timestamps();
+            $table->id();
+            $table->string('username');
+            $table->string('password_hash')->nullable();
+            $table->string('ml_user_token')->nullable();
+            $table->unsignedBigInteger('role_id')->nullable();
+            $table->unsignedBigInteger('status_id')->nullable();
+            $table->softDeletes();
+            $table->timestamps();
         });
         Schema::create('books', function (Blueprint $table) {
-            $table->id(); $table->string('accession_number')->nullable(); $table->string('status')->nullable();
+            $table->id();
+            $table->string('accession_number')->nullable();
+            $table->string('status')->nullable();
             $table->unsignedBigInteger('book_detail_id')->nullable();
-            $table->softDeletes(); $table->timestamps();
+            $table->softDeletes();
+            $table->timestamps();
         });
         foreach (['students', 'librarians'] as $name) {
             Schema::create($name, function (Blueprint $table) {
-                $table->id(); $table->unsignedBigInteger('account_id')->nullable();
-                $table->string('first_name')->nullable(); $table->string('last_name')->nullable(); $table->softDeletes();
+                $table->id();
+                $table->unsignedBigInteger('account_id')->nullable();
+                $table->string('first_name')->nullable();
+                $table->string('last_name')->nullable();
+                $table->softDeletes();
             });
         }
         Schema::create('book_datas', function (Blueprint $table) {
-            $table->id(); $table->string('book_title'); $table->softDeletes();
+            $table->id();
+            $table->string('book_title');
+            $table->softDeletes();
         });
         Schema::create('book_details', function (Blueprint $table) {
-            $table->id(); $table->unsignedBigInteger('book_data_id'); $table->softDeletes();
+            $table->id();
+            $table->unsignedBigInteger('book_data_id');
+            $table->softDeletes();
         });
         (require database_path('migrations/2026_11_01_000002_create_audit_logs_table.php'))->up();
         (require database_path('migrations/2026_11_01_000003_add_action_context_to_audit_logs.php'))->up();
@@ -46,7 +61,7 @@ class AuditTrailTest extends TestCase
     public function test_records_actor_changes_and_rolls_back_with_transaction(): void
     {
         DB::table('accounts')->insert(['id' => 1, 'username' => 'librarian']);
-        $actor = new Account();
+        $actor = new Account;
         $actor->id = 1;
         $actor->username = 'librarian';
         $this->actingAs($actor);
@@ -64,7 +79,7 @@ class AuditTrailTest extends TestCase
 
     public function test_account_password_is_never_recorded(): void
     {
-        $account = Account::create(['username' => 'reader', 'password_hash' => 'secret']);
+        $account = AuditTrail::asSystem(fn () => Account::create(['username' => 'reader', 'password_hash' => 'secret']));
         $log = DB::table('audit_logs')->where('subject_id', $account->id)->first();
         $this->assertStringNotContainsString('password', $log->new_values);
         $this->assertSame('System', $log->actor_name);
@@ -98,8 +113,9 @@ class AuditTrailTest extends TestCase
         DB::table('librarians')->insert(['account_id' => 1, 'first_name' => 'Maria', 'last_name' => 'Santos']);
         DB::table('book_datas')->insert(['id' => 1, 'book_title' => 'Original title']);
         DB::table('book_details')->insert(['id' => 1, 'book_data_id' => 1]);
-        $actor = new Account();
-        $actor->id = 1; $actor->username = 'librarian';
+        $actor = new Account;
+        $actor->id = 1;
+        $actor->username = 'librarian';
         $this->actingAs($actor);
         AuditTrail::transaction('Reservation created', function () {
             $book = Book::create(['book_detail_id' => 1, 'accession_number' => 'B-1', 'status' => 'available']);
@@ -133,7 +149,7 @@ class AuditTrailTest extends TestCase
 
     public function test_page_filters_groups_and_keeps_legacy_entries_separate(): void
     {
-        $admin = new Account();
+        $admin = new Account;
         $admin->id = 1;
         $admin->setRelation('role', new Role(['name' => 'Admin']));
         $this->actingAs($admin);
@@ -142,13 +158,13 @@ class AuditTrailTest extends TestCase
         DB::table('audit_logs')->insert(array_merge($base, ['action' => 'book_reservation.created', 'subject_type' => 'BookReservation', 'subject_id' => '99', 'group_id' => 'group-1', 'group_action' => 'Reservation created']));
         DB::table('audit_logs')->insert($base + ['action' => 'book.created']);
 
-        $page = new AuditLog();
+        $page = new AuditLog;
         $logs = $page->render()->getData()['logs'];
         $this->assertSame(2, $logs->total());
         $page->subject = '99';
         $logs = $page->render()->getData()['logs'];
         $this->assertSame(1, $logs->total());
-        $this->assertCount(5, $logs->first()->details['sections']);
+        $this->assertCount(7, $logs->first()->details['sections']);
         $page->subject = 'Computing';
         $this->assertSame(1, $page->render()->getData()['logs']->total());
     }

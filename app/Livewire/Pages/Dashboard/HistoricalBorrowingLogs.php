@@ -2,8 +2,7 @@
 
 namespace App\Livewire\Pages\Dashboard;
 
-use App\Services\EmployeeRoleService;
-use Illuminate\Support\Facades\DB;
+use App\Queries\HistoricalBorrowingQuery;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -22,11 +21,11 @@ class HistoricalBorrowingLogs extends Component
 
     public function render()
     {
-        abort_unless(EmployeeRoleService::canManageCirculation(), 403);
-        $logs = DB::table('historical_borrowing_logs')
-            ->when(trim($this->search) !== '', fn ($query) => $query->where('accession_number', 'like', '%'.trim($this->search).'%'))
-            ->orderByDesc('borrowed_date')->orderByDesc('id')->paginate(25);
+        return view('livewire.pages.dashboard.historical-borrowing-logs', $this->readQuery()->data());
+    }
 
-        return view('livewire.pages.dashboard.historical-borrowing-logs', compact('logs'));
+    private function readQuery(): HistoricalBorrowingQuery
+    {
+        return new HistoricalBorrowingQuery(auth()->user(), $this->only(['search']));
     }
 }

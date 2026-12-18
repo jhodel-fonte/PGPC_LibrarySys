@@ -3,9 +3,11 @@
 namespace App\Livewire\Components\Usermanager;
 
 use App\Models\Account;
-use App\Models\AccountStatus;
+use App\Queries\AccountProfiles;
+use App\Queries\LibrarianListQuery;
+use App\Services\AccountLifecycleBatch;
+use App\Services\AccountManagement;
 use App\Services\EmployeeRoleService;
-use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\On;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -17,19 +19,24 @@ class LibrarianTable extends Component
     private const SORTABLE_COLUMNS = ['id', 'staff', 'id_number', 'role', 'status', 'last_login'];
 
     public string $search = '';
+
     public string $activeTab = 'ALL'; // 'ALL', 'Head Librarian', 'Librarian', 'Deleted' (Superadmin only)
+
     public int $perPage = 10;
 
     // Multi-Selection (Bulk Actions)
     public array $selectedLibrarians = [];
+
     public bool $selectAll = false;
 
     // Applied filters
     public string $filterStatus = '';
+
     public string $filterRole = '';
 
     // Staged temporary filters inside dropdown
     public string $tempFilterStatus = '';
+
     public string $tempFilterRole = '';
 
     public array $sort = [
@@ -39,9 +46,13 @@ class LibrarianTable extends Component
 
     // Modals for disable and soft-delete
     public bool $showDisableModal = false;
+
     public bool $showDeleteModal = false;
+
     public ?int $selectedLibrarianId = null;
+
     public string $selectedLibrarianName = '';
+
     public bool $selectedLibrarianHasTransactions = false;
 
     public function getHeadersProperty(): array
@@ -59,7 +70,7 @@ class LibrarianTable extends Component
 
     public function sortBy(string $column): void
     {
-        if (!in_array($column, self::SORTABLE_COLUMNS, true)) {
+        if (! in_array($column, self::SORTABLE_COLUMNS, true)) {
             return;
         }
 
@@ -82,7 +93,7 @@ class LibrarianTable extends Component
 
     public function updatedPerPage(): void
     {
-        if (!in_array($this->perPage, [10, 25, 50, 100], true)) {
+        if (! in_array($this->perPage, [10, 25, 50, 100], true)) {
             $this->perPage = 10;
         }
 
@@ -92,7 +103,7 @@ class LibrarianTable extends Component
 
     public function setTab(string $tab): void
     {
-        if ($tab === 'Deleted' && !EmployeeRoleService::isAdmin()) {
+        if ($tab === 'Deleted' && ! EmployeeRoleService::isAdmin()) {
             $tab = 'ALL';
         }
 
@@ -118,16 +129,6 @@ class LibrarianTable extends Component
         $this->selectAll = false;
     }
 
-    private function librarianAccounts(bool $withTrashed = false)
-    {
-        $query = $withTrashed ? Account::withTrashed() : Account::query();
-
-        return $query->whereHas('role', fn ($q) => $q->whereIn('name', [
-            EmployeeRoleService::ROLE_LIBRARIAN,
-            EmployeeRoleService::ROLE_HEAD_LIBRARIAN,
-        ]));
-    }
-
     public function applyFilters(): void
     {
         $this->filterStatus = $this->tempFilterStatus;
@@ -149,15 +150,22 @@ class LibrarianTable extends Component
     public function getActiveFilterCountProperty(): int
     {
         $count = 0;
-        if (!empty($this->filterStatus)) $count++;
-        if (!empty($this->filterRole)) $count++;
+        if (! empty($this->filterStatus)) {
+            $count++;
+        }
+        if (! empty($this->filterRole)) {
+            $count++;
+        }
+
         return $count;
     }
 
     public function confirmDisable(int $id): void
     {
-        $account = $this->librarianAccounts()->with('librarian')->find($id);
-        if (!$account) return;
+        $account = app(AccountProfiles::class)->lifecycle(auth()->user(), (int) $id, 'librarian', 'delete');
+        if (! $account) {
+            return;
+        }
 
         $this->selectedLibrarianId = $id;
         $this->selectedLibrarianName = $account->librarian ? trim("{$account->librarian->first_name} {$account->librarian->last_name}") : $account->username;
@@ -173,12 +181,15 @@ class LibrarianTable extends Component
 
     public function disableLibrarian(): void
     {
-        if (!$this->selectedLibrarianId) return;
+        if (! $this->selectedLibrarianId) {
+            return;
+        }
 
-        $user = $this->librarianAccounts()->with('librarian')->find($this->selectedLibrarianId);
-        if (!$user) {
+        $user = app(AccountProfiles::class)->lifecycle(auth()->user(), (int) $this->selectedLibrarianId, 'librarian', 'delete');
+        if (! $user) {
             $this->dispatch('toast', message: 'User account not found.', type: 'error');
             $this->closeDisableModal();
+
             return;
         }
 
@@ -187,15 +198,16 @@ class LibrarianTable extends Component
             if ($authUser->id === $user->id) {
                 $this->dispatch('toast', message: 'You cannot disable your own account.', type: 'error');
                 $this->closeDisableModal();
+
                 return;
             }
 
-            if (!EmployeeRoleService::canManageLibrarians($authUser)) {
+            if (! EmployeeRoleService::canManageLibrarians($authUser)) {
                 abort(403, 'Unauthorized action. You do not have permission to disable librarian accounts.');
             }
         }
 
-        app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $user->id);
+        app(AccountManagement::class)->delete(auth()->user(), (int) $user->id);
 
         $name = $this->selectedLibrarianName;
         $userId = $user->id;
@@ -215,22 +227,25 @@ class LibrarianTable extends Component
     public function enableLibrarian($id): void
     {
         $targetId = is_array($id) ? ($id['id'] ?? $id['userId'] ?? null) : $id;
-        if (!$targetId) return;
+        if (! $targetId) {
+            return;
+        }
 
-        $user = $this->librarianAccounts(true)->with(['librarian' => fn ($q) => $q->withTrashed()])->find($targetId);
-        if (!$user) {
+        $user = app(AccountProfiles::class)->lifecycle(auth()->user(), (int) $targetId, 'librarian', 'restore');
+        if (! $user) {
             $this->dispatch('toast', message: 'User account not found.', type: 'error');
+
             return;
         }
 
         if (auth()->check()) {
             $authUser = auth()->user();
-            if (!EmployeeRoleService::canManageLibrarians($authUser)) {
+            if (! EmployeeRoleService::canManageLibrarians($authUser)) {
                 abort(403, 'Unauthorized action. You do not have permission to enable librarian accounts.');
             }
         }
 
-        app(\App\Services\AccountManagement::class)->restore(auth()->user(), (int) $user->id);
+        app(AccountManagement::class)->restore(auth()->user(), (int) $user->id);
 
         $name = $user->librarian ? trim("{$user->librarian->first_name} {$user->librarian->last_name}") : $user->username;
         $this->dispatch('toast', message: "Librarian account for {$name} has been restored and set to Active.", type: 'success');
@@ -239,8 +254,10 @@ class LibrarianTable extends Component
 
     public function confirmDelete(int $id): void
     {
-        $account = $this->librarianAccounts()->with('librarian')->find($id);
-        if (!$account) return;
+        $account = app(AccountProfiles::class)->lifecycle(auth()->user(), (int) $id, 'librarian', 'delete');
+        if (! $account) {
+            return;
+        }
 
         $this->selectedLibrarianId = $id;
         $this->selectedLibrarianName = $account->librarian ? trim("{$account->librarian->first_name} {$account->librarian->last_name}") : $account->username;
@@ -261,12 +278,15 @@ class LibrarianTable extends Component
      */
     public function deleteLibrarian(): void
     {
-        if (!$this->selectedLibrarianId) return;
+        if (! $this->selectedLibrarianId) {
+            return;
+        }
 
-        $user = $this->librarianAccounts()->with('librarian')->find($this->selectedLibrarianId);
-        if (!$user) {
+        $user = app(AccountProfiles::class)->lifecycle(auth()->user(), (int) $this->selectedLibrarianId, 'librarian', 'delete');
+        if (! $user) {
             $this->dispatch('toast', message: 'User account not found.', type: 'error');
             $this->closeDeleteModal();
+
             return;
         }
 
@@ -275,10 +295,11 @@ class LibrarianTable extends Component
             if ($authUser->id === $user->id) {
                 $this->dispatch('toast', message: 'You cannot delete your own account.', type: 'error');
                 $this->closeDeleteModal();
+
                 return;
             }
 
-            if (!EmployeeRoleService::canManageLibrarians($authUser)) {
+            if (! EmployeeRoleService::canManageLibrarians($authUser)) {
                 abort(403, 'Unauthorized action. You do not have permission to delete librarian accounts.');
             }
         }
@@ -286,7 +307,7 @@ class LibrarianTable extends Component
         $name = $this->selectedLibrarianName ?: ($user->librarian ? trim("{$user->librarian->first_name} {$user->librarian->last_name}") : $user->username);
         $userId = $user->id;
 
-        app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $user->id);
+        app(AccountManagement::class)->delete(auth()->user(), (int) $user->id);
 
         $this->closeDeleteModal();
         $this->clearSelection();
@@ -305,28 +326,11 @@ class LibrarianTable extends Component
             return;
         }
 
-        if (auth()->check() && !EmployeeRoleService::canManageLibrarians(auth()->user())) {
+        if (auth()->check() && ! EmployeeRoleService::canManageLibrarians(auth()->user())) {
             abort(403, 'Unauthorized action. You do not have permission to delete librarian accounts.');
         }
 
-        $accounts = $this->librarianAccounts()->with('librarian')
-            ->whereIn('id', $this->selectedLibrarians)
-            ->get();
-
-        $inactiveStatus = AccountStatus::where('status_name', 'Inactive')->first();
-        $deletedIds = DB::transaction(function () use ($accounts, $inactiveStatus) {
-            $deletedIds = [];
-            foreach ($accounts as $account) {
-                if (auth()->check() && auth()->id() === $account->id) {
-                    continue;
-                }
-
-                app(\App\Services\AccountManagement::class)->delete(auth()->user(), (int) $account->id);
-                $deletedIds[] = $account->id;
-            }
-
-            return $deletedIds;
-        });
+        $deletedIds = app(AccountLifecycleBatch::class)->apply(auth()->user(), $this->selectedLibrarians, 'librarian');
         $deletedCount = count($deletedIds);
 
         $skipped = count($this->selectedLibrarians) - $deletedCount;
@@ -356,8 +360,9 @@ class LibrarianTable extends Component
             return;
         }
 
-        if (auth()->check() && !EmployeeRoleService::canManageLibrarians(auth()->user())) {
+        if (auth()->check() && ! EmployeeRoleService::canManageLibrarians(auth()->user())) {
             $this->dispatch('toast', message: 'Unauthorized action to restore librarian accounts.', type: 'error');
+
             return;
         }
 
@@ -373,29 +378,13 @@ class LibrarianTable extends Component
             return;
         }
 
-        if (auth()->check() && !EmployeeRoleService::canManageLibrarians(auth()->user())) {
+        if (auth()->check() && ! EmployeeRoleService::canManageLibrarians(auth()->user())) {
             $this->dispatch('toast', message: 'Unauthorized action to restore librarian accounts.', type: 'error');
+
             return;
         }
 
-        $accounts = $this->librarianAccounts(true)
-            ->with(['librarian' => fn ($q) => $q->withTrashed()])
-            ->whereIn('id', $targetIds)
-            ->get();
-
-        $restoredCount = DB::transaction(function () use ($accounts) {
-            $activeStatus = AccountStatus::where('status_name', 'Active')->first();
-            $restoredCount = 0;
-
-            foreach ($accounts as $account) {
-                if ($account->trashed() || ($account->librarian && $account->librarian->trashed())) {
-                    app(\App\Services\AccountManagement::class)->restore(auth()->user(), (int) $account->id);
-                    $restoredCount++;
-                }
-            }
-
-            return $restoredCount;
-        });
+        $restoredCount = count(app(AccountLifecycleBatch::class)->apply(auth()->user(), $targetIds, 'librarian', true));
 
         if ($restoredCount > 0) {
             $this->dispatch('toast', message: "Restored {$restoredCount} librarian account(s) successfully.", type: 'success');
@@ -404,146 +393,16 @@ class LibrarianTable extends Component
 
     protected function getCurrentPageLibrarianIds(): array
     {
-        return $this->buildQuery()->paginate($this->perPage)->pluck('id')->toArray();
-    }
-
-    protected function buildQuery()
-    {
-        $isSuperAdmin = EmployeeRoleService::isAdmin();
-        $isDeletedTab = $isSuperAdmin && $this->activeTab === 'Deleted';
-
-        if (!$isSuperAdmin && $this->activeTab === 'Deleted') {
-            $this->activeTab = 'ALL';
-        }
-
-        if ($isDeletedTab) {
-            $query = Account::withTrashed()
-                ->whereHas('role', fn ($q) => $q->whereIn('name', ['Librarian', 'Head Librarian']))
-                ->where(function ($q) {
-                    $q->whereNotNull('accounts.deleted_at')
-                      ->orWhereHas('librarian', fn ($lq) => $lq->onlyTrashed());
-                })
-                ->with([
-                    'role',
-                    'status',
-                    'librarian' => fn ($q) => $q->withTrashed(),
-                ]);
-        } else {
-            // Strictly exclude soft-deleted accounts and soft-deleted librarian profiles
-            $query = Account::query()
-                ->whereNull('accounts.deleted_at')
-                ->whereHas('role', fn ($q) => $q->whereIn('name', ['Librarian', 'Head Librarian']))
-                ->whereHas('librarian', fn ($lq) => $lq->whereNull('deleted_at'))
-                ->with([
-                    'role',
-                    'status',
-                    'librarian',
-                ]);
-        }
-
-        // 1. Tab quick filter (for non-Deleted tabs)
-        if (!$isDeletedTab) {
-            if ($this->activeTab === 'Head Librarian') {
-                $query->whereHas('role', fn ($q) => $q->where('name', 'Head Librarian'));
-            } elseif ($this->activeTab === 'Librarian') {
-                $query->whereHas('role', fn ($q) => $q->where('name', 'Librarian'));
-            }
-        }
-
-        // 2. Dropdown filters
-        if (!empty($this->filterStatus)) {
-            $query->whereHas('status', fn ($q) => $q->where('status_name', $this->filterStatus));
-        }
-
-        if (!empty($this->filterRole)) {
-            $query->whereHas('role', fn ($q) => $q->where('name', $this->filterRole));
-        }
-
-        // 3. Search filter
-        if (!empty($this->search)) {
-            $search = trim($this->search);
-            $query->where(function ($q) use ($search, $isDeletedTab) {
-                $q->where('accounts.username', 'like', "%{$search}%")
-                  ->orWhere('accounts.email', 'like', "%{$search}%")
-                  ->orWhereHas('librarian', function ($lq) use ($search, $isDeletedTab) {
-                      if ($isDeletedTab) {
-                          $lq->withTrashed();
-                      }
-                      $lq->where(function ($sub) use ($search) {
-                          $sub->where('first_name', 'like', "%{$search}%")
-                              ->orWhere('last_name', 'like', "%{$search}%")
-                              ->orWhere('school_id_number', 'like', "%{$search}%")
-                              ->orWhere('contact_num', 'like', "%{$search}%");
-                      });
-                  });
-            });
-        }
-
-        // 4. Sorting
-        $sortColumn = in_array($this->sort['column'] ?? null, self::SORTABLE_COLUMNS, true)
-            ? $this->sort['column']
-            : 'id';
-        $sortDirection = in_array($this->sort['direction'] ?? null, ['asc', 'desc'], true)
-            ? $this->sort['direction']
-            : 'desc';
-
-        if ($sortColumn === 'staff') {
-            $query->leftJoin('librarians', 'accounts.id', '=', 'librarians.account_id')
-                  ->select('accounts.*')
-                  ->orderBy('librarians.last_name', $sortDirection)
-                  ->orderBy('librarians.first_name', $sortDirection);
-        } elseif ($sortColumn === 'id_number') {
-            $query->leftJoin('librarians', 'accounts.id', '=', 'librarians.account_id')
-                  ->select('accounts.*')
-                  ->orderBy('librarians.school_id_number', $sortDirection);
-        } elseif ($sortColumn === 'role') {
-            $query->leftJoin('roles', 'accounts.role_id', '=', 'roles.id')
-                  ->select('accounts.*')
-                  ->orderBy('roles.name', $sortDirection);
-        } elseif ($sortColumn === 'status') {
-            $query->leftJoin('account_statuses', 'accounts.status_id', '=', 'account_statuses.id')
-                  ->select('accounts.*')
-                  ->orderBy('account_statuses.status_name', $sortDirection);
-        } else {
-            $query->orderBy("accounts.{$sortColumn}", $sortDirection);
-        }
-
-        return $query;
+        return $this->readQuery()->pageIds();
     }
 
     public function render()
     {
-        $librarians = $this->buildQuery()->paginate($this->perPage);
+        return view('livewire.components.usermanager.librarian-table', $this->readQuery()->data());
+    }
 
-        // Metrics for tabs (strictly excluding soft-deleted accounts from non-Deleted counts)
-        $baseLibrarianQuery = Account::query()
-            ->whereNull('accounts.deleted_at')
-            ->whereHas('role', fn ($q) => $q->whereIn('name', ['Librarian', 'Head Librarian']))
-            ->whereHas('librarian', fn ($lq) => $lq->whereNull('deleted_at'));
-
-        $counts = $baseLibrarianQuery->join('roles', 'accounts.role_id', '=', 'roles.id')
-            ->selectRaw("count(*) as total, sum(case when roles.name = 'Head Librarian' then 1 else 0 end) as heads, sum(case when roles.name = 'Librarian' then 1 else 0 end) as regular")
-            ->first();
-        $totalLibrarians = (int) $counts->total;
-        $headLibrarians = (int) $counts->heads;
-        $regularLibrarians = (int) $counts->regular;
-
-        $deletedLibrarians = EmployeeRoleService::isAdmin()
-            ? Account::withTrashed()
-                ->whereHas('role', fn ($q) => $q->whereIn('name', ['Librarian', 'Head Librarian']))
-                ->where(function ($q) {
-                    $q->whereNotNull('accounts.deleted_at')
-                      ->orWhereHas('librarian', fn ($lq) => $lq->onlyTrashed());
-                })
-                ->count()
-            : 0;
-
-        return view('livewire.components.usermanager.librarian-table', [
-            'librarians' => $librarians,
-            'totalLibrarians' => $totalLibrarians,
-            'headLibrarians' => $headLibrarians,
-            'regularLibrarians' => $regularLibrarians,
-            'deletedLibrarians' => $deletedLibrarians,
-        ]);
+    private function readQuery(): LibrarianListQuery
+    {
+        return new LibrarianListQuery(auth()->user(), $this->only(['search', 'activeTab', 'perPage', 'sort', 'filterStatus', 'filterRole']));
     }
 }

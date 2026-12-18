@@ -3,47 +3,63 @@
 namespace App\Livewire\Forms;
 
 use App\Models\Account;
-use App\Models\Student;
+use App\Queries\AccountProfiles;
+use App\Services\EmployeeRoleService;
+use App\Services\StaffAccountEditor;
+use App\Services\StaffAccountValidation;
 use App\Traits\SanitizesRequestInput;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
-use Livewire\Component;
 use Livewire\Attributes\Locked;
+use Livewire\Component;
 use Livewire\WithFileUploads;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class EditStudentForm extends Component
 {
-    use WithFileUploads, SanitizesRequestInput;
+    use SanitizesRequestInput, WithFileUploads;
 
     #[Locked]
     public int|string $userId;
+
     #[Locked]
     public ?int $studentId = null;
 
     // Personal Information
     public string $firstName = '';
+
     public ?string $middleName = '';
+
     public string $lastName = '';
+
     public string $gender = '';
+
     public ?string $dateOfBirth = '';
+
     public ?string $contactNum = '';
+
     public string $email = '';
 
     // Academic & Enrollment Details
     public string $schoolIdNumber = '';
+
     public string $program = '';
+
     public string $yearLevel = '';
+
     public ?string $enrollmentStatus = 'Regular';
+
     public string $enrollmentYear = '';
+
     public string $libraryStatus = '1';
 
     // Remarks & Photo
     public ?string $note = '';
+
     public $photo = null;
+
     public ?string $existingPhotoUrl = null;
+
     public bool $removeExistingPhoto = false;
 
     // UI state
@@ -52,7 +68,7 @@ class EditStudentForm extends Component
     public function mount($userId): void
     {
         $this->userId = $userId;
-        $account = Account::with('student')->findOrFail($this->userId);
+        $account = app(AccountProfiles::class)->editable(auth()->user(), (int) $this->userId, 'student');
         $student = $account->student;
 
         if (! $student) {
@@ -122,58 +138,16 @@ class EditStudentForm extends Component
     protected function allowedPrograms(): array
     {
         return collect(config('settings.college.programs', []))
-            ->map(fn($name, $code) => "{$code} - {$name}")
+            ->map(fn ($name, $code) => "{$code} - {$name}")
             ->values()
             ->all();
     }
 
     public function rules(): array
     {
-        $maxSetting = config('settings.user_images.max_size', config('settings.user_image_max_size', '5MB'));
-        $maxKb = $this->parseSizeToKilobytes($maxSetting);
-        $currentYear = (int) date('Y');
+        $validation = app(StaffAccountValidation::class);
 
-        return [
-            // Personal Information
-            'firstName' => ['required', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'middleName' => ['nullable', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'lastName' => ['required', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'gender' => ['required', 'string', Rule::in(['Male', 'Female'])],
-            'dateOfBirth' => [
-                'nullable',
-                'string',
-                function (string $attribute, mixed $value, \Closure $fail) use ($currentYear) {
-                    if ($value === null || $value === '') {
-                        return;
-                    }
-
-                    $parts = $this->parseMonthYear((string) $value);
-                    if ($parts === null) {
-                        $fail('Date of Birth must be a valid month and year (e.g. 05-2004).');
-                        return;
-                    }
-
-                    [$month, $year] = $parts;
-                    if ($year < 1920 || $year > $currentYear || ($year === $currentYear && $month > (int) date('n'))) {
-                        $fail("Date of Birth must be between 1920 and the current month.");
-                    }
-                },
-            ],
-            'contactNum' => ['nullable', 'string', 'regex:/^[0-9+\-\s()]{7,20}$/'],
-            'email' => ['required', 'string', 'email:rfc', 'max:255', Rule::unique('accounts', 'email')->ignore($this->userId)],
-
-            // Academic & Enrollment Details
-            'schoolIdNumber' => ['required', 'string', 'max:50', Rule::unique('students', 'school_id_number')->ignore($this->studentId)],
-            'program' => ['required', 'string', Rule::in($this->allowedPrograms())],
-            'yearLevel' => ['required', 'string', Rule::in(['1st Year', '2nd Year', '3rd Year', '4th Year'])],
-            'enrollmentStatus' => ['nullable', 'string', Rule::in(['Regular', 'Irregular', 'Transferee', 'Returnee'])],
-            'enrollmentYear' => ['required', 'digits:4', 'integer', 'between:2000,' . ($currentYear + 1)],
-            'libraryStatus' => ['required', 'exists:library_statuses,id'],
-
-            // Remarks & Profile Picture
-            'note' => ['nullable', 'string', 'max:300'],
-            'photo' => ['nullable', 'image', 'mimes:png,jpg,jpeg,webp', "max:{$maxKb}"],
-        ];
+        return $validation->formatOnly($validation->studentUpdate($this->all()));
     }
 
     protected function messages(): array
@@ -246,76 +220,22 @@ class EditStudentForm extends Component
 
     public function save()
     {
-        $account = Account::findOrFail($this->userId);
-        app(\App\Services\AccountManagement::class)->authorize(auth()->user(), $account, 'edit');
-        $student = $account->student()->findOrFail($this->studentId);
-
-        $this->authorize('update', $student);
-
         $this->errorMessage = '';
-        $this->sanitizeInputs();
         try {
-            $this->validate();
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            $this->setErrorBag($e->validator->errors());
-            $this->dispatch('open-modal', title: 'Unable to save changes', message: $e->validator->errors()->first(), type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
-            return;
-        }
+            $account = app(StaffAccountEditor::class)->updateStudent(auth()->user(), (int) $this->userId, $this->all());
+            session()->flash('status', 'Profile updated successfully.');
+            session()->flash('successMessage', 'Profile updated successfully.');
 
-        $disk = config('settings.user_images.disk', 'public');
-        $oldPhoto = $student->getRawOriginal('image_url');
-        $imagePathToSave = $oldPhoto;
-        $newPhoto = null;
-        $committed = false;
-
-        try {
-            if ($this->photo) {
-                $configuredDir = config('settings.profile_image_dir.student', '/storage/image/profile/student/');
-                $diskDir = trim(preg_replace('#^/?storage/#', '', $configuredDir), '/');
-                if (empty($diskDir)) {
-                    $diskDir = 'image/profile/student';
-                }
-
-                Storage::disk($disk)->makeDirectory($diskDir);
-                $storedPath = $this->photo->store($diskDir, $disk);
-                if (! $storedPath) throw new \RuntimeException('The photo could not be saved.');
-
-                if ($storedPath) {
-                    $imagePathToSave = $storedPath;
-                    $newPhoto = $storedPath;
-                }
-            } elseif ($this->removeExistingPhoto) {
-                $imagePathToSave = null;
-            }
-
-            app(\App\Services\AccountManagement::class)->updateProfile(auth()->user(), (int) $account->id, [
-                'first_name' => $this->firstName, 'middle_name' => $this->middleName ?: null,
-                'last_name' => $this->lastName, 'contact_num' => $this->contactNum ?: null,
-                'email' => $this->email, 'school_id_number' => $this->schoolIdNumber, 'image_url' => $imagePathToSave,
-                'gender' => $this->gender ?: null, 'date_of_birth' => $this->normalizedDateOfBirth(),
-                'program' => $this->program, 'year_level' => $this->yearLevel,
-                'enrollment_status' => $this->enrollmentStatus ?: null, 'enrollment_year' => $this->enrollmentYear ?: null,
-                'library_status_id' => (int) $this->libraryStatus, 'note' => $this->note ?: null,
-            ], true);
-
-            $committed = true;
-            if ($oldPhoto && $oldPhoto !== $imagePathToSave) {
-                try { if (! Storage::disk($disk)->delete($oldPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
-            }
-
-            $student->refresh();
-            $fullName = e(trim("{$student->first_name} {$student->last_name}"));
-            session()->flash('status', "Student information for {$fullName} ({$student->school_id_number}) updated successfully.");
-
-            $prefix = request()->is('librarian*') ? 'librarian.' : 'admin.';
-            return $this->redirect(route($prefix . 'user-details', $account->encrypted_id), navigate: true);
-        } catch (\Throwable $e) {
-            if (! $committed && $newPhoto) {
-                try { if (! Storage::disk($disk)->delete($newPhoto)) throw new \RuntimeException('Photo cleanup failed.'); } catch (\Throwable $cleanupError) { report($cleanupError); }
-            }
-            Log::error('Failed to update student: ' . $e->getMessage(), ['exception' => $e]);
-            $this->errorMessage = 'Failed to update student record. Please try again.';
-            $this->dispatch('open-modal', title: 'Unable to save changes', message: 'Failed to update student record. Please try again.', type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
+            return $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-details', $account->encrypted_id), navigate: true);
+        } catch (ValidationException $exception) {
+            $this->setErrorBag($exception->validator->errors());
+            $this->dispatch('open-modal', title: 'Please review the form', message: $exception->validator->errors()->first(), type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
+        } catch (HttpExceptionInterface $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            report($exception);
+            $this->errorMessage = 'The account could not be saved. Please try again.';
+            $this->dispatch('toast', message: $this->errorMessage, type: 'error');
         }
     }
 

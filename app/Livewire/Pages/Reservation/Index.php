@@ -2,15 +2,16 @@
 
 namespace App\Livewire\Pages\Reservation;
 
-use App\Models\Book;
 use App\Models\BookDetail;
-use App\Models\BookReservation;
-use App\Models\Category;
-use App\Models\ReservationStatus;
 use App\Models\Student;
-use Carbon\Carbon;
+use App\Models\UserHistory;
+use App\Queries\StudentReservationQuery;
+use App\Services\RecommendationService;
+use App\Services\ReservationService;
+use App\Services\ReservationSettings;
+use App\Services\ReservationWaitlistService;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Url;
@@ -33,6 +34,7 @@ class Index extends Component
     public string $selectedCategory = 'all';
 
     public int $perPage = 8;
+
     public bool $browseAll = false;
 
     public function showRecommendations(): void
@@ -49,10 +51,9 @@ class Index extends Component
         }
 
         try {
-            $lastViewedIsbn = $account->userHistories()->where('is_seeded', false)
-                ->whereNotNull('last_viewed_at')->orderByDesc('last_viewed_at')->orderByDesc('id')->value('isbn');
-            app(\App\Services\RecommendationService::class)->refreshFor(
-                $account, $lastViewedIsbn, $lastViewedIsbn ? \App\Models\UserHistory::RATING_VIEW : null
+            $lastViewedIsbn = $this->readQuery()->lastViewedIsbn();
+            app(RecommendationService::class)->refreshFor(
+                $account, $lastViewedIsbn, $lastViewedIsbn ? UserHistory::RATING_VIEW : null
             );
             $account->unsetRelation('recommendation');
             unset($this->recommendedBooks);
@@ -64,19 +65,20 @@ class Index extends Component
     #[Computed]
     public function recommendedBooks()
     {
-        return Auth::user()?->recommendation?->getActiveBooks()
-            ->filter(fn ($book) => (! $book->periodicalIssue || $book->periodicalIssue->borrowable)
-                && $book->books->contains(fn ($copy) => in_array($copy->status, ['available', 'borrowed', 'reserved'], true)))
-            ->each(fn ($book) => $book->setRelation('books', $book->books->where('status', 'available')->values()))
-            ->values() ?? collect();
+        return $this->readQuery()->recommendedBooks();
     }
 
     // Reservation Modal state
     public bool $showModal = false;
+
     public ?int $selectedBookDetailId = null;
+
     public ?int $selectedBookCopyId = null;
+
     public string $pickupDate = '';
+
     public string $studentComment = '';
+
     public bool $isSubmitting = false;
 
     public function updatedSearch(): void
@@ -92,113 +94,40 @@ class Index extends Component
     #[Computed]
     public function currentStudent(): ?Student
     {
-        $user = Auth::user();
-        return $user?->student;
+        return $this->readQuery()->currentStudent();
     }
 
     #[Computed]
     public function categories()
     {
-        return Category::orderBy('name')->get();
+        return $this->readQuery()->categories();
     }
 
     #[Computed]
     public function activeReservationsCount(): int
     {
-        $student = $this->currentStudent;
-        if (!$student) {
-            return 0;
-        }
-
-        return BookReservation::where('student_id', $student->id)
-            ->whereIn('reservation_status_id', [1, 2])
-            ->whereHas('book.bookDetail.bookData')
-            ->count();
+        return $this->readQuery()->activeReservationsCount();
     }
 
     #[Computed]
     public function catalogBooks()
     {
-        $query = BookDetail::query()
-            ->whereNull('deleted_at')
-            ->whereHas('bookData', fn($q) => $q->whereNull('deleted_at'))
-            ->whereDoesntHave('periodicalIssue', fn($q) => $q->where('borrowable', false))
-            ->with([
-                'bookData.authors',
-                'bookData.categories',
-                'publisher',
-                'books' => function ($q) {
-                    $q->whereNull('deleted_at')
-                      ->where('status', 'available')
-                      ->whereNotIn(DB::raw('LOWER(status)'), ['disabled', 'archived']);
-                },
-            ])
-            ->whereHas('books', function ($q) {
-                $q->whereNull('deleted_at')
-                  ->whereIn('status', ['available', 'borrowed', 'reserved']);
-            });
-
-        // 1. Search Query
-        $term = trim($this->search);
-        if ($term !== '') {
-            $query->where(function ($q) use ($term) {
-                $q->whereHas('bookData', function ($b) use ($term) {
-                    $b->where('book_title', 'like', "%{$term}%")
-                      ->orWhere('description', 'like', "%{$term}%");
-                })
-                ->orWhere('isbn', 'like', "%{$term}%")
-                ->orWhere('call_number', 'like', "%{$term}%")
-                ->orWhereHas('bookData.authors', function ($a) use ($term) {
-                    $a->where('first_name', 'like', "%{$term}%")
-                      ->orWhere('last_name', 'like', "%{$term}%");
-                });
-            });
-        }
-
-        // 2. Category Filter
-        if ($this->selectedCategory !== 'all') {
-            $catId = (int) $this->selectedCategory;
-            $query->whereHas('bookData.categories', function ($c) use ($catId) {
-                $c->where('categories.id', $catId);
-            });
-        }
-
-        return $query->orderBy('id', 'desc')->cursorPaginate($this->perPage, ['*'], 'page');
+        return $this->readQuery()->catalogBooks();
     }
 
     #[Computed]
     public function selectedBookDetail(): ?BookDetail
     {
-        if (!$this->selectedBookDetailId) {
-            return null;
-        }
-
-        return BookDetail::with([
-            'bookData.authors',
-            'bookData.categories',
-            'publisher',
-            'books' => fn($q) => $q->whereNull('deleted_at')
-                ->where('status', 'available')
-                ->whereNotIn(DB::raw('LOWER(status)'), ['disabled', 'archived']),
-        ])
-        ->whereNull('deleted_at')
-        ->whereHas('bookData', fn($q) => $q->whereNull('deleted_at'))
-            ->whereDoesntHave('periodicalIssue', fn($q) => $q->where('borrowable', false))
-        ->find($this->selectedBookDetailId);
+        return $this->readQuery()->selectedBookDetail();
     }
 
     public function openReservationModal(int $bookDetailId): void
     {
-        $detail = BookDetail::with(['books' => fn($q) => $q->whereNull('deleted_at')
-            ->where('status', 'available')
-            ->whereNotIn(DB::raw('LOWER(status)'), ['disabled', 'archived'])])
-            ->whereNull('deleted_at')
-            ->whereHas('bookData', fn($q) => $q->whereNull('deleted_at'))
-            ->whereDoesntHave('periodicalIssue', fn($q) => $q->where('borrowable', false))
-            ->find($bookDetailId);
+        $detail = (new StudentReservationQuery(auth()->user(), ['selectedBookDetailId' => $bookDetailId]))->selectedBookDetail();
 
-        if (!$detail) {
+        if (! $detail) {
             $this->dispatch('toast', message: 'This item is for counter loan only and cannot be reserved online.', type: 'error');
+
             return;
         }
 
@@ -223,47 +152,51 @@ class Index extends Component
     {
         if (Auth::user()?->reservations_blocked) {
             $this->dispatch('toast', message: 'Your account cannot place reservations. Please contact the library.', type: 'error');
+
             return;
         }
 
-        $detail = $this->selectedBookDetailId
-            ? BookDetail::whereHas('bookData')->whereDoesntHave('periodicalIssue', fn($q) => $q->where('borrowable', false))->whereKey($this->selectedBookDetailId)->first()
-            : null;
+        $detail = $this->selectedBookDetail;
 
-        if (!$detail) {
+        if (! $detail) {
             $this->dispatch('toast', message: 'This item is for counter loan only and cannot be reserved online.', type: 'error');
+
             return;
         }
 
         if (! $this->selectedBookCopyId) {
             try {
-                app(\App\Services\ReservationWaitlistService::class)->join($detail->id, Auth::user());
+                app(ReservationWaitlistService::class)->join($detail->id, Auth::user());
                 $this->closeModal();
                 $this->dispatch('toast', message: 'You joined the waitlist. We will notify you when a copy is reserved for you.', type: 'success');
             } catch (\Throwable $e) {
-                if (! $e instanceof \DomainException) report($e);
+                if (! $e instanceof \DomainException) {
+                    report($e);
+                }
                 $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The waitlist request could not be completed. Please try again.', type: 'error');
             }
+
             return;
         }
 
         $this->validate([
-            'selectedBookCopyId' => 'required|exists:books,id',
-            'pickupDate' => 'required|date_format:Y-m-d|after_or_equal:' . now('Asia/Manila')->addDay()->toDateString() . '|before_or_equal:' . now('Asia/Manila')->addDays(\App\Services\ReservationSettings::maxPickupDays())->toDateString(),
+            'selectedBookCopyId' => 'required|integer|min:1',
+            'pickupDate' => 'required|date_format:Y-m-d|after_or_equal:'.now('Asia/Manila')->addDay()->toDateString().'|before_or_equal:'.now('Asia/Manila')->addDays(ReservationSettings::maxPickupDays())->toDateString(),
         ], [
             'selectedBookCopyId.required' => 'An available book copy could not be determined.',
         ]);
 
         $student = $this->currentStudent;
-        if (!$student) {
+        if (! $student) {
             $this->dispatch('toast', message: 'No student profile detected. Please log in as a student.', type: 'error');
+
             return;
         }
 
         $this->isSubmitting = true;
 
         try {
-            $reservation = app(\App\Services\ReservationService::class)->create(
+            $reservation = app(ReservationService::class)->create(
                 Auth::user(), (int) $student->id, (int) $this->selectedBookDetailId,
                 $this->selectedBookCopyId, $this->pickupDate, $this->studentComment
             );
@@ -272,6 +205,14 @@ class Index extends Component
             $this->isSubmitting = false;
 
             return redirect()->route('student.reservations.confirmation', ['reservation' => str_pad((string) $reservation->id, 5, '0', STR_PAD_LEFT)]);
+        } catch (ValidationException $exception) {
+            $this->isSubmitting = false;
+            $map = ['copyId' => 'selectedBookCopyId', 'detailId' => 'selectedBookCopyId', 'studentId' => 'selectedBookCopyId', 'date' => 'pickupDate', 'comment' => 'studentComment'];
+            $errors = [];
+            foreach ($exception->errors() as $field => $messages) {
+                $errors[$map[$field] ?? $field] = $messages;
+            }
+            throw ValidationException::withMessages($errors);
         } catch (\Throwable $e) {
             $this->isSubmitting = false;
             $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The reservation could not be completed. Please try again.', type: 'error');
@@ -280,25 +221,17 @@ class Index extends Component
 
     public function render()
     {
-        return view('livewire.pages.reservation.index', [
-            'books' => $this->catalogBooks,
-            'recommendedBooks' => $this->recommendedBooks,
-            'categories' => $this->categories,
-            'student' => $this->currentStudent,
-            'activeCount' => $this->activeReservationsCount,
-            'waitingEntries' => DB::table('reservation_waitlist')
-                ->join('book_details', 'book_details.id', '=', 'reservation_waitlist.book_detail_id')
-                ->join('book_datas', 'book_datas.id', '=', 'book_details.book_data_id')
-                ->where('reservation_waitlist.account_id', Auth::id())
-                ->whereIn('reservation_waitlist.status', ['waiting', 'lost_unavailable'])
-                ->select('reservation_waitlist.id', 'reservation_waitlist.status', 'book_datas.book_title')
-                ->orderBy('reservation_waitlist.id')->get(),
-        ]);
+        return view('livewire.pages.reservation.index', $this->readQuery()->data());
     }
 
     public function leaveWaitlist(int $id): void
     {
-        \App\Models\ReservationWaitlist::whereKey($id)->where('account_id', Auth::id())
-            ->whereIn('status', ['waiting', 'lost_unavailable'])->update(['status' => 'cancelled']);
+        app(ReservationWaitlistService::class)->leave(auth()->user(), $id);
+        $this->dispatch('toast', message: 'You left the waitlist.', type: 'success');
+    }
+
+    private function readQuery(): StudentReservationQuery
+    {
+        return new StudentReservationQuery(auth()->user(), $this->only(['search', 'selectedCategory', 'perPage', 'selectedBookDetailId']));
     }
 }

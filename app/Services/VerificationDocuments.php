@@ -14,19 +14,28 @@ class VerificationDocuments
 {
     public function submit(Account $actor, string $type, ?UploadedFile $upload, ?string $capture): void
     {
+        AuditTrail::forActor($actor, fn () => $this->performSubmit($actor, $type, $upload, $capture), 'VerificationDocuments.submit');
+    }
+
+    private function performSubmit(Account $actor, string $type, ?UploadedFile $upload, ?string $capture): void
+    {
         $this->eligible($actor);
         Validator::make(['documentType' => $type, 'uploadedFile' => $upload, 'capturedImageBase64' => $capture], [
             'documentType' => 'required|in:school_id,cor,enrollment_form',
             'uploadedFile' => 'nullable|file|mimes:jpg,jpeg,png,webp,pdf|max:5120',
             'capturedImageBase64' => 'nullable|string|max:7000000',
         ])->validate();
-        if (! $upload && ! $capture) throw ValidationException::withMessages(['uploadedFile' => 'Upload a document or capture a photo.']);
+        if (! $upload && ! $capture) {
+            throw ValidationException::withMessages(['uploadedFile' => 'Upload a document or capture a photo.']);
+        }
 
         $path = 'verifications/students/'.Str::uuid();
         if ($upload) {
             $path .= '.'.$upload->guessExtension();
             $path = $upload->storeAs(dirname($path), basename($path), 'local');
-            if (! $path) throw new \RuntimeException('The document could not be saved.');
+            if (! $path) {
+                throw new \RuntimeException('The document could not be saved.');
+            }
         } else {
             if (! preg_match('/^data:image\/(?:jpeg|jpg|png|webp);base64,(.+)$/i', $capture, $match)) {
                 throw ValidationException::withMessages(['uploadedFile' => 'Invalid camera image.']);
@@ -36,8 +45,12 @@ class VerificationDocuments
             if (! $info || strlen($binary) > 5 * 1024 * 1024 || ! in_array($info['mime'], ['image/jpeg', 'image/png', 'image/webp'], true)) {
                 throw ValidationException::withMessages(['uploadedFile' => 'Provide a valid camera image of up to 5MB.']);
             }
-            $path .= '.'.match ($info['mime']) { 'image/jpeg' => 'jpg', 'image/png' => 'png', default => 'webp' };
-            if (! Storage::disk('local')->put($path, $binary)) throw new \RuntimeException('The photo could not be saved.');
+            $path .= '.'.match ($info['mime']) {
+                'image/jpeg' => 'jpg', 'image/png' => 'png', default => 'webp'
+            };
+            if (! Storage::disk('local')->put($path, $binary)) {
+                throw new \RuntimeException('The photo could not be saved.');
+            }
         }
 
         try {
@@ -50,6 +63,7 @@ class VerificationDocuments
                 $student->update(['verification_document_path' => $path, 'verification_document_type' => $type,
                     'verification_submitted_at' => now(), 'verification_remarks' => null]);
                 $account->update(['status_id' => 4]);
+
                 return $old;
             });
         } catch (\Throwable $e) {

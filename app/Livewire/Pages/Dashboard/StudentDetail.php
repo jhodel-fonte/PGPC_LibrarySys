@@ -3,50 +3,78 @@
 namespace App\Livewire\Pages\Dashboard;
 
 use App\Models\Account;
-use App\Models\AccountStatus;
-use Livewire\Attributes\Computed;
-use Livewire\Attributes\Locked;
+use App\Queries\AccountProfiles;
+use App\Queries\CatalogLookupQuery;
+use App\Queries\StaffReservationQuery;
 use App\Services\AccountManagement;
+use App\Services\EmployeeRoleService;
+use App\Services\FineService;
+use App\Services\ReservationService;
+use App\Services\ReservationSettings;
+use Carbon\Carbon;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
+use Livewire\WithPagination;
 
 #[Layout('livewire.layouts.admin', ['title' => 'User Management', 'subpage' => 'Student Details', 'activepageRoute' => 'admin.user-management'])]
 class StudentDetail extends Component
 {
-    use \Livewire\WithPagination;
+    use WithPagination;
+
     #[Locked]
     public int|string|null $userId = null;
+
     public string $activeTab = 'overview'; // 'overview', 'personal', 'account', 'history', 'reservations'
+
     #[Locked]
     public bool $isProfile = false;
 
     // Status management modal
     public bool $showStatusModal = false;
+
     public ?int $selectedStatusId = null;
 
     // Delete & Disable student modals
     public bool $showDeleteModal = false;
+
     public bool $showDisableModal = false;
+
     public ?int $paymentFineId = null;
 
     // Edit profile modal
     public bool $showEditModal = false;
+
     public string $editFirstName = '';
+
     public string $editMiddleName = '';
+
     public string $editLastName = '';
+
     public string $editEmail = '';
+
     public string $editContact = '';
+
     public string $editProgram = '';
+
     public string $editYearLevel = '';
+
     public string $editGender = '';
+
     public string $editNote = '';
 
     // Reserve Book Modal
     public bool $showReserveModal = false;
+
     public string $reserveSearchBook = '';
+
     public ?int $selectedBookId = null;
+
     public int $reservePickupDays = 3;
+
     public string $reserveComment = '';
 
     public function mount($userId = null, $id = null, $isProfile = false): void
@@ -62,12 +90,12 @@ class StudentDetail extends Component
         $user = $this->user;
 
         if ($user) {
-            if (($user->trashed() || $user->student?->trashed()) && !\App\Services\EmployeeRoleService::isAdmin()) {
+            if (($user->trashed() || $user->student?->trashed()) && ! EmployeeRoleService::isAdmin()) {
                 abort(404, 'Student account not found.');
             }
 
             $authUser = auth()->user();
-            if ($authUser && $authUser->id !== $user->id && !\App\Services\EmployeeRoleService::canViewStudents($authUser)) {
+            if ($authUser && $authUser->id !== $user->id && ! EmployeeRoleService::canViewStudents($authUser)) {
                 abort(403, 'Unauthorized action. You do not have permission to view student information.');
             }
 
@@ -88,7 +116,7 @@ class StudentDetail extends Component
     #[Computed]
     public function user()
     {
-        return app(\App\Queries\AccountProfiles::class)->student(auth()->user(), isset($this->userId) ? (int) $this->userId : null);
+        return app(AccountProfiles::class)->student(auth()->user(), isset($this->userId) ? (int) $this->userId : null);
     }
 
     #[Computed]
@@ -103,8 +131,10 @@ class StudentDetail extends Component
         $student = $this->student;
         if ($student) {
             $parts = array_filter([$student->first_name, $student->middle_name, $student->last_name]);
+
             return implode(' ', $parts);
         }
+
         return $this->user->username ?? 'N/A';
     }
 
@@ -112,8 +142,9 @@ class StudentDetail extends Component
     public function initials(): string
     {
         $name = $this->fullName;
+
         return collect(explode(' ', $name))
-            ->map(fn($n) => substr($n, 0, 1))
+            ->map(fn ($n) => substr($n, 0, 1))
             ->take(2)
             ->join('');
     }
@@ -127,13 +158,13 @@ class StudentDetail extends Component
         }
 
         try {
-            return \Carbon\Carbon::parse($dob)->format('M d, Y');
+            return Carbon::parse($dob)->format('M d, Y');
         } catch (\Throwable $e) {
             try {
-                return \Carbon\Carbon::createFromFormat('m-Y', $dob)->format('M Y');
+                return Carbon::createFromFormat('m-Y', $dob)->format('M Y');
             } catch (\Throwable $e2) {
                 try {
-                    return \Carbon\Carbon::createFromFormat('m/Y', $dob)->format('M Y');
+                    return Carbon::createFromFormat('m/Y', $dob)->format('M Y');
                 } catch (\Throwable $e3) {
                     return (string) $dob;
                 }
@@ -141,57 +172,51 @@ class StudentDetail extends Component
         }
     }
 
-    private function loanQuery()
-    {
-        return app(\App\Queries\AccountProfiles::class)->loans($this->student?->id ?? 0);
-    }
-
     #[Computed]
     public function activeLoans()
     {
-        return $this->loanQuery()->whereNull('return_date')->whereNull('lost_at')
-            ->orderByDesc('issued_date')->orderByDesc('id')->paginate(10, ['*'], 'profile_active');
+        return app(AccountProfiles::class)->activeLoans(auth()->user(), $this->student?->id ?? 0);
     }
 
     #[Computed]
     public function activeLoansCount(): int
     {
-        return $this->loanQuery()->whereNull('return_date')->whereNull('lost_at')->count();
+        return $this->circulationCounts['active'];
     }
 
     #[Computed]
     public function overdueLoansCount(): int
     {
-        return $this->loanQuery()->whereNull('return_date')->whereNull('lost_at')->where('due_date', '<', now())->count();
+        return $this->circulationCounts['overdue'];
     }
 
     #[Computed]
     public function unpaidFinesTotal(): float
     {
-        return (float) app(\App\Queries\AccountProfiles::class)->fines($this->student?->id ?? 0)->where('fine_status', 'unpaid')->sum('amount');
+        return app(AccountProfiles::class)->unpaidFinesTotal(auth()->user(), $this->student?->id ?? 0);
     }
 
     #[Computed]
     public function fines()
     {
-        return app(\App\Queries\AccountProfiles::class)->fines($this->student?->id ?? 0)
-            ->orderByDesc('id')->paginate(10, ['*'], 'profile_fines');
+        return app(AccountProfiles::class)->fines(auth()->user(), $this->student?->id ?? 0);
     }
 
     #[Computed]
     public function paymentFine()
     {
-        return app(\App\Queries\AccountProfiles::class)->fines($this->student?->id ?? 0)->find($this->paymentFineId);
+        return app(AccountProfiles::class)->fine(auth()->user(), $this->student?->id ?? 0, $this->paymentFineId);
     }
 
     public function openFinePayment(int $fineId): void
     {
-        abort_unless(\App\Services\EmployeeRoleService::canManageFines(auth()->user()), 403);
-        $fine = app(\App\Queries\AccountProfiles::class)->fines($this->student?->id ?? 0)->find($fineId);
+        abort_unless(EmployeeRoleService::canManageFines(auth()->user()), 403);
+        $fine = app(AccountProfiles::class)->fine(auth()->user(), $this->student?->id ?? 0, $fineId);
         abort_unless($fine && $fine->fine_status === 'unpaid', 404);
         if ($fine->fineType?->name === 'Overdue') {
-            $prefix = \App\Services\EmployeeRoleService::getRoutePrefix();
-            $this->redirect(route($prefix . 'circulation-desk.fine-payments', ['student' => $this->student->id, 'fine' => $fineId]), navigate: true);
+            $prefix = EmployeeRoleService::getRoutePrefix();
+            $this->redirect(route($prefix.'circulation-desk.fine-payments', ['student' => $this->student->id, 'fine' => $fineId]), navigate: true);
+
             return;
         }
         $this->paymentFineId = $fineId;
@@ -199,17 +224,18 @@ class StudentDetail extends Component
 
     public function confirmFinePayment(): void
     {
-        abort_unless(\App\Services\EmployeeRoleService::canManageFines(auth()->user()), 403);
+        abort_unless(EmployeeRoleService::canManageFines(auth()->user()), 403);
         $librarian = auth()->user()?->librarian;
         if (! $librarian) {
             $this->dispatch('toast', message: 'A librarian profile is required to record this payment.', type: 'error');
+
             return;
         }
 
         abort_unless($this->student && $this->paymentFineId, 404);
         abort_if($this->paymentFine?->fineType?->name === 'Overdue', 403);
         try {
-            app(\App\Services\FineService::class)->confirmPayment($this->paymentFineId, $this->student->id, $librarian);
+            app(FineService::class)->confirmPayment($this->paymentFineId, $this->student->id, auth()->user());
             $this->paymentFineId = null;
             unset($this->user, $this->student, $this->unpaidFinesTotal, $this->fines, $this->paymentFine);
             $this->dispatch('toast', message: 'Payment confirmed. The fine is now paid.', type: 'success');
@@ -223,63 +249,43 @@ class StudentDetail extends Component
     #[Computed]
     public function recentActivity()
     {
-        return $this->loanQuery()->orderByRaw('COALESCE(return_date, issued_date, created_at) DESC')->orderByDesc('id')->limit(6)->get();
+        return app(AccountProfiles::class)->recentActivity(auth()->user(), $this->student?->id ?? 0);
     }
 
     #[Computed]
     public function circulationHistory()
     {
-        return $this->loanQuery()->orderByDesc('issued_date')->orderByDesc('id')->paginate(10, ['*'], 'profile_history');
+        return app(AccountProfiles::class)->history(auth()->user(), $this->student?->id ?? 0);
     }
 
     #[Computed]
     public function statuses()
     {
-        return AccountStatus::orderBy('id')->get();
+        return app(AccountProfiles::class)->statuses(auth()->user());
     }
 
     #[Computed]
     public function activeReservations()
     {
-        return app(\App\Queries\AccountProfiles::class)->reservations($this->student?->id ?? 0)
-            ->whereIn('reservation_status_id', [1, 2])->orderByDesc('id')->paginate(10, ['*'], 'profile_holds');
+        return app(AccountProfiles::class)->reservations(auth()->user(), $this->student?->id ?? 0, true);
     }
 
     #[Computed]
     public function activeReservationsCount(): int
     {
-        return app(\App\Queries\AccountProfiles::class)->reservations($this->student?->id ?? 0)
-            ->whereIn('reservation_status_id', [1, 2])->count();
+        return app(AccountProfiles::class)->activeReservationCount(auth()->user(), $this->student?->id ?? 0);
     }
 
     #[Computed]
     public function pastReservations()
     {
-        return app(\App\Queries\AccountProfiles::class)->reservations($this->student?->id ?? 0)
-            ->whereNotIn('reservation_status_id', [1, 2])->orderByDesc('id')->paginate(10, ['*'], 'profile_past_holds');
+        return app(AccountProfiles::class)->reservations(auth()->user(), $this->student?->id ?? 0, false);
     }
 
     #[Computed]
     public function searchedAvailableBooks()
     {
-        $term = trim($this->reserveSearchBook);
-        if (strlen($term) < 2) {
-            return collect();
-        }
-
-        return \App\Models\Book::with(['bookDetail.bookData.authors'])
-            ->whereNull('deleted_at')
-            ->where('status', 'available')
-            ->whereNotIn(\Illuminate\Support\Facades\DB::raw('LOWER(status)'), ['disabled', 'archived'])
-            ->whereHas('bookDetail', fn($bd) => $bd->whereNull('deleted_at')->whereDoesntHave('periodicalIssue', fn ($issue) => $issue->where('borrowable', false))->whereHas('bookData', fn($b) => $b->whereNull('deleted_at')))
-            ->where(function ($q) use ($term) {
-                $q->where('accession_number', 'like', "%{$term}%")
-                  ->orWhereHas('bookDetail.bookData', function ($b) use ($term) {
-                      $b->where('book_title', 'like', "%{$term}%");
-                  });
-            })
-            ->limit(6)
-            ->get();
+        return app(AccountProfiles::class)->availableBooks(auth()->user(), $this->reserveSearchBook);
     }
 
     public function setTab(string $tab): void
@@ -293,7 +299,7 @@ class StudentDetail extends Component
     {
         $this->reserveSearchBook = '';
         $this->selectedBookId = null;
-        $this->reservePickupDays = \App\Services\ReservationSettings::maxPickupDays();
+        $this->reservePickupDays = ReservationSettings::maxPickupDays();
         $this->reserveComment = '';
         $this->showReserveModal = true;
     }
@@ -313,24 +319,26 @@ class StudentDetail extends Component
     {
         if ($this->user?->reservations_blocked) {
             $this->dispatch('toast', message: 'This account cannot place reservations.', type: 'error');
+
             return;
         }
         $this->validate([
-            'selectedBookId' => 'required|exists:books,id',
-            'reservePickupDays' => 'required|integer|min:1|max:' . \App\Services\ReservationSettings::maxPickupDays(),
+            'selectedBookId' => 'required|integer|min:1',
+            'reservePickupDays' => 'required|integer|min:1|max:'.ReservationSettings::maxPickupDays(),
         ], [
             'selectedBookId.required' => 'Please select an available book copy.',
         ]);
 
         $student = $this->student;
-        if (!$student) {
+        if (! $student) {
             $this->dispatch('toast', message: 'No student profile found.', type: 'error');
+
             return;
         }
 
         try {
-            $detailId = \App\Models\Book::whereKey($this->selectedBookId)->value('book_detail_id');
-            $reservation = app(\App\Services\ReservationService::class)->create(
+            $detailId = app(CatalogLookupQuery::class)->copy(auth()->user(), $this->selectedBookId)?->book_detail_id;
+            $reservation = app(ReservationService::class)->create(
                 auth()->user(), (int) $student->id, (int) $detailId, $this->selectedBookId,
                 now('Asia/Manila')->addDays($this->reservePickupDays)->toDateString(), $this->reserveComment
             );
@@ -340,6 +348,13 @@ class StudentDetail extends Component
             unset($this->activeReservations, $this->pastReservations, $this->activeReservationsCount);
             unset($this->user);
             $this->dispatch('toast', message: 'Book reservation placed successfully! Please claim it before the deadline.', type: 'success');
+        } catch (ValidationException $exception) {
+            $map = ['copyId' => 'selectedBookId', 'detailId' => 'selectedBookId', 'studentId' => 'selectedBookId', 'date' => 'reservePickupDays', 'comment' => 'reserveComment'];
+            $errors = [];
+            foreach ($exception->errors() as $field => $messages) {
+                $errors[$map[$field] ?? $field] = $messages;
+            }
+            throw ValidationException::withMessages($errors);
         } catch (\Throwable $e) {
             $this->dispatch('toast', message: $e instanceof \DomainException ? $e->getMessage() : 'The reservation could not be completed. Please try again.', type: 'error');
         }
@@ -355,7 +370,7 @@ class StudentDetail extends Component
     public function cancelReservation(int $id): void
     {
         try {
-            app(\App\Services\ReservationService::class)->cancel(auth()->user(), $id);
+            app(ReservationService::class)->cancel(auth()->user(), $id);
             unset($this->activeReservations, $this->pastReservations, $this->activeReservationsCount, $this->user);
             $this->dispatch('toast', message: 'Reservation cancelled.', type: 'info');
         } catch (\DomainException $e) {
@@ -412,7 +427,7 @@ class StudentDetail extends Component
 
     public function updateStatus(): void
     {
-        $this->validate(['selectedStatusId' => 'required|integer|exists:account_statuses,id']);
+        $this->validate(['selectedStatusId' => 'required|integer|min:1']);
         app(AccountManagement::class)->setStatus(auth()->user(), (int) $this->userId, $this->selectedStatusId);
         $this->showStatusModal = false;
         unset($this->user);
@@ -437,13 +452,14 @@ class StudentDetail extends Component
             app(AccountManagement::class)->delete(auth()->user(), (int) $this->userId);
         } catch (\DomainException $e) {
             $this->dispatch('toast', message: $e->getMessage(), type: 'error');
+
             return;
         }
         $this->showDisableModal = false;
         $this->showDeleteModal = false;
         unset($this->user);
         $this->dispatch('toast', message: 'Account disabled.', type: 'success');
-        $this->redirect(route(\App\Services\EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
+        $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
         $this->skipRender();
     }
 
@@ -473,13 +489,14 @@ class StudentDetail extends Component
             app(AccountManagement::class)->delete(auth()->user(), (int) $this->userId);
         } catch (\DomainException $e) {
             $this->dispatch('toast', message: $e->getMessage(), type: 'error');
+
             return;
         }
         $this->showDisableModal = false;
         $this->showDeleteModal = false;
         unset($this->user);
         $this->dispatch('toast', message: 'Account disabled.', type: 'success');
-        $this->redirect(route(\App\Services\EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
+        $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-management'), navigate: true);
         $this->skipRender();
     }
 
@@ -499,5 +516,17 @@ class StudentDetail extends Component
             'circulationHistory' => $this->circulationHistory,
             'statuses' => $this->statuses,
         ]);
+    }
+
+    #[Computed]
+    public function circulationCounts(): array
+    {
+        return app(AccountProfiles::class)->circulationCounts(auth()->user(), $this->student?->id ?? 0);
+    }
+
+    #[Computed]
+    public function selectedReserveCopy()
+    {
+        return $this->selectedBookId ? (new StaffReservationQuery(auth()->user()))->copy($this->selectedBookId) : null;
     }
 }

@@ -3,9 +3,12 @@
 namespace Tests\Feature;
 
 use App\Livewire\Pages\Dashboard\ProcessFinePayment;
+use App\Models\Account;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class PublicFineLookupTest extends TestCase
@@ -13,20 +16,85 @@ class PublicFineLookupTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Schema::create('roles', function (Blueprint $t) { $t->id(); $t->string('name'); });
-        Schema::create('account_statuses', function (Blueprint $t) { $t->id(); $t->string('status_name'); });
-        Schema::create('accounts', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('role_id'); $t->unsignedBigInteger('status_id'); $t->softDeletes(); });
-        Schema::create('permissions', function (Blueprint $t) { $t->id(); $t->string('name'); });
-        Schema::create('account_permissions', function (Blueprint $t) { $t->unsignedBigInteger('account_id'); $t->unsignedBigInteger('permission_id'); $t->boolean('is_allowed'); $t->timestamps(); });
-        Schema::create('role_permissions', function (Blueprint $t) { $t->unsignedBigInteger('role_id'); $t->unsignedBigInteger('permission_id'); $t->boolean('is_allowed'); $t->timestamps(); });
-        Schema::create('librarians', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->softDeletes(); });
-        Schema::create('students', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->string('school_id_number'); $t->softDeletes(); });
-        Schema::create('book_datas', function (Blueprint $t) { $t->id(); $t->string('book_title'); $t->softDeletes(); });
-        Schema::create('book_details', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_data_id'); $t->softDeletes(); });
-        Schema::create('books', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->string('accession_number'); $t->softDeletes(); });
-        Schema::create('borrowing_transactions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('school_id'); $t->unsignedBigInteger('book_id'); $t->dateTime('due_date'); $t->dateTime('return_date')->nullable(); $t->dateTime('lost_at')->nullable(); });
-        Schema::create('fine_types', function (Blueprint $t) { $t->id(); $t->string('name'); });
-        Schema::create('fines', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('student_id'); $t->unsignedBigInteger('borrowing_transaction_id'); $t->unsignedBigInteger('fine_type_id'); $t->decimal('amount', 8, 2); $t->string('fine_status'); $t->date('fine_due_date')->nullable(); $t->dateTime('paid_at')->nullable(); });
+        Schema::create('roles', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        Schema::create('account_statuses', function (Blueprint $t) {
+            $t->id();
+            $t->string('status_name');
+        });
+        Schema::create('accounts', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('role_id');
+            $t->unsignedBigInteger('status_id');
+            $t->softDeletes();
+        });
+        Schema::create('permissions', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        Schema::create('account_permissions', function (Blueprint $t) {
+            $t->unsignedBigInteger('account_id');
+            $t->unsignedBigInteger('permission_id');
+            $t->boolean('is_allowed');
+            $t->timestamps();
+        });
+        Schema::create('role_permissions', function (Blueprint $t) {
+            $t->unsignedBigInteger('role_id');
+            $t->unsignedBigInteger('permission_id');
+            $t->boolean('is_allowed');
+            $t->timestamps();
+        });
+        Schema::create('librarians', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->softDeletes();
+        });
+        Schema::create('students', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->string('school_id_number');
+            $t->softDeletes();
+        });
+        Schema::create('book_datas', function (Blueprint $t) {
+            $t->id();
+            $t->string('book_title');
+            $t->softDeletes();
+        });
+        Schema::create('book_details', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_data_id');
+            $t->softDeletes();
+        });
+        Schema::create('books', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_detail_id');
+            $t->string('accession_number');
+            $t->softDeletes();
+        });
+        Schema::create('borrowing_transactions', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('school_id');
+            $t->unsignedBigInteger('book_id');
+            $t->dateTime('due_date');
+            $t->dateTime('return_date')->nullable();
+            $t->dateTime('lost_at')->nullable();
+        });
+        Schema::create('fine_types', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        Schema::create('fines', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('student_id');
+            $t->unsignedBigInteger('borrowing_transaction_id');
+            $t->unsignedBigInteger('fine_type_id');
+            $t->decimal('amount', 8, 2);
+            $t->string('fine_status');
+            $t->date('fine_due_date')->nullable();
+            $t->dateTime('paid_at')->nullable();
+        });
 
         DB::table('roles')->insert([['id' => 1, 'name' => 'Admin'], ['id' => 4, 'name' => 'Student']]);
         DB::table('account_statuses')->insert(['id' => 1, 'status_name' => 'Active']);
@@ -46,7 +114,7 @@ class PublicFineLookupTest extends TestCase
 
     public function test_authenticated_staff_lookup_returns_current_fine_and_handles_missing_records(): void
     {
-        $this->actingAs(\App\Models\Account::findOrFail(13));
+        $this->actingAs(Account::findOrFail(13));
         $this->getJson('/api/v1/fines/student/2026-001')->assertOk()->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.book_title', 'Example book')->assertJsonPath('data.0.status', 'unpaid');
         $this->getJson('/api/v1/fines/student/2026-002')->assertOk()->assertJsonCount(0, 'data');
@@ -60,19 +128,19 @@ class PublicFineLookupTest extends TestCase
     public function test_guests_and_other_students_cannot_read_fines(): void
     {
         $this->getJson('/api/v1/fines/1')->assertUnauthorized();
-        $this->actingAs(\App\Models\Account::findOrFail(12));
+        $this->actingAs(Account::findOrFail(12));
         $this->getJson('/api/v1/fines/1')->assertNotFound();
         $this->getJson('/api/v1/fines/student/2026-001')->assertNotFound();
-        $this->actingAs(\App\Models\Account::findOrFail(11));
+        $this->actingAs(Account::findOrFail(11));
         $this->getJson('/api/v1/fines/1')->assertOk();
     }
 
     public function test_payment_page_lists_only_selected_students_unreturned_loans(): void
     {
-        $admin = \Mockery::mock(\App\Models\Account::class)->makePartial();
+        $admin = StaffActor::make();
         $admin->shouldReceive('hasRole')->with('Admin')->andReturn(true);
-        \Illuminate\Support\Facades\Auth::shouldReceive('user')->andReturn($admin);
-        $page = new ProcessFinePayment();
+        Auth::shouldReceive('user')->andReturn($admin);
+        $page = new ProcessFinePayment;
         $page->studentId = 1;
         $data = $page->render()->getData();
         $this->assertSame([2], $data['activeLoans']->modelKeys());

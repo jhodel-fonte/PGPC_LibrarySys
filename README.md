@@ -6,8 +6,8 @@ Built on a robust Laravel foundation, this system provides administrators with g
 
 ## Technology Stack
 
-- Backend: Laravel 11 (PHP)
-- Frontend Framework: Livewire 3
+- Backend: Laravel 13 (PHP 8.4 in the application container)
+- Frontend Framework: Livewire 4
 - UI Styling: Tailwind CSS
 - Interactivity: Alpine.js
 - Database: Postgresql
@@ -18,10 +18,10 @@ Follow these steps to set up the PGPC Library System in your local development e
 
 ### Prerequisites
 
-- PHP 8.2 or higher
+- PHP 8.3 or higher as required by Composer; use PHP 8.4 to match the container
 - Composer
 - Node.js and npm
-- MySQL or MariaDB database
+- PostgreSQL with a separate migration owner and restricted runtime role
 
 ### Setup Instructions
 
@@ -54,20 +54,26 @@ Follow these steps to set up the PGPC Library System in your local development e
 
 6. Configure your database connection in the `.env` file:
    ```ini
-   DB_CONNECTION=mysql
+   DB_CONNECTION=pgsql
    DB_HOST=127.0.0.1
-   DB_PORT=3306
+   DB_PORT=5432
    DB_DATABASE=pgpc_lib
-   DB_USERNAME=root
-   DB_PASSWORD=
+   DB_USERNAME=web_app_user
+   DB_PASSWORD=<your-runtime-role-password>
    ```
 
-7. Run database migrations and seeders:
+7. Provision PostgreSQL roles before migrating, following
+   [the role setup instructions](docs/backend-remediation-rollout.md#database-policy-migration).
+   Run forward migrations with the migration owner's credentials, then switch
+   the application back to its restricted runtime credentials:
    ```bash
-   php artisan migrate:fresh --seed
+   php artisan migrate
    ```
+   Seed only a new development database with `php artisan db:seed`. Existing
+   databases must retain their data.
 
-8. Link the storage directory (required for public legal documents and logs):
+8. Link the storage directory for public catalog covers and profile images.
+   Verification documents, export files, cover drafts, and logs stay private:
    ```bash
    php artisan storage:link
    ```
@@ -77,6 +83,13 @@ Follow these steps to set up the PGPC Library System in your local development e
    php artisan serve
    ```
    The application will be accessible at `http://localhost:8000`.
+
+Run the default database queue, the `imports` queue, and the scheduler for
+imports, exports, reminders, reservation allocation, and draft cleanup. Queue
+insertion must use the same database connection as its related writes.
+
+For isolated backend checks and deployment requirements, see
+[backend verification](docs/backend-refactoring-verification.md).
 
 ## Start the application on the Ubuntu VM
 

@@ -2,12 +2,32 @@
 
 namespace App\Providers;
 
+use App\Http\Middleware\EnsureAccountEnabled;
+use App\Http\Middleware\EnsureEmailVerified;
+use App\Http\Middleware\EnsureStudentIsVerified;
+use App\Http\Middleware\EnsureStudentSetup;
+use App\Http\Middleware\PermissionMiddleware;
+use App\Http\Middleware\RoleMiddleware;
+use App\Http\Middleware\SetDatabaseIdentity;
+use App\Models\Account;
+use App\Models\Book;
+use App\Services\AuditTrail;
+use App\Services\DatabaseIdentity;
 use App\Services\EmployeeRoleService;
+use App\Services\ReservationWaitlistService;
 use App\Services\StudentRoleService;
+use Illuminate\Auth\Events\Login;
+use Illuminate\Auth\Events\Logout;
+use Illuminate\Database\Events\ConnectionEstablished;
+use Illuminate\Database\Events\MigrationsStarted;
+use Illuminate\Session\Middleware\AuthenticateSession;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -18,38 +38,44 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\ConnectionEstablished::class,
-            fn ($event) => \App\Services\DatabaseIdentity::initialize($event->connection));
-        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\MigrationsStarted::class, function () {
-            if (\Illuminate\Support\Facades\DB::getDriverName() !== 'pgsql') return;
-            $roles = \Illuminate\Support\Facades\DB::selectOne("SELECT count(*) AS total FROM pg_roles WHERE rolname IN ('web_app_user', 'db_admin_user')");
+        Event::listen(ConnectionEstablished::class,
+            fn ($event) => DatabaseIdentity::initialize($event->connection));
+        Event::listen(MigrationsStarted::class, function () {
+            if (DB::getDriverName() !== 'pgsql') {
+                return;
+            }
+            $roles = DB::selectOne("SELECT count(*) AS total FROM pg_roles WHERE rolname IN ('web_app_user', 'db_admin_user')");
             if ((int) $roles->total !== 2) {
                 throw new \LogicException('Provision web_app_user with a secure password and db_admin_user with NOLOGIN before migrating. See docs/backend-remediation-rollout.md.');
             }
         });
-        \App\Services\AuditTrail::register();
-        \App\Models\Account::updated(function ($account) {
+        AuditTrail::register();
+        Event::listen(Login::class,
+            fn ($event) => AuditTrail::security('auth.login', 'success', $event->user));
+        Event::listen(Logout::class,
+            fn ($event) => AuditTrail::security('auth.logout', 'success', $event->user));
+        Account::updated(function ($account) {
             if ($account->wasChanged('password_hash') && config('session.driver') === 'database') {
-                \Illuminate\Support\Facades\DB::connection(config('session.connection'))
+                DB::connection(config('session.connection'))
                     ->table(config('session.table', 'sessions'))->where('user_id', $account->id)->delete();
             }
         });
-        \Livewire\Livewire::addPersistentMiddleware([
-            \Illuminate\Session\Middleware\AuthenticateSession::class,
-            \App\Http\Middleware\EnsureEmailVerified::class,
-            \App\Http\Middleware\EnsureAccountEnabled::class,
-            \App\Http\Middleware\SetDatabaseIdentity::class,
-            \App\Http\Middleware\RoleMiddleware::class,
-            \App\Http\Middleware\PermissionMiddleware::class,
-            \App\Http\Middleware\EnsureStudentSetup::class,
-            \App\Http\Middleware\EnsureStudentIsVerified::class,
+        Livewire::addPersistentMiddleware([
+            AuthenticateSession::class,
+            EnsureEmailVerified::class,
+            EnsureAccountEnabled::class,
+            SetDatabaseIdentity::class,
+            RoleMiddleware::class,
+            PermissionMiddleware::class,
+            EnsureStudentSetup::class,
+            EnsureStudentIsVerified::class,
         ]);
-        \App\Models\Book::updated(function (\App\Models\Book $book) {
+        Book::updated(function (Book $book) {
             if (! $book->trashed() && $book->wasChanged('status') && $book->status === 'available' && $book->book_detail_id) {
                 $detailId = $book->book_detail_id;
-                \Illuminate\Support\Facades\DB::afterCommit(function () use ($detailId) {
+                DB::afterCommit(function () use ($detailId) {
                     try {
-                        app(\App\Services\ReservationWaitlistService::class)->allocate($detailId);
+                        app(ReservationWaitlistService::class)->allocate($detailId);
                     } catch (\Throwable $e) {
                         // The scheduled allocator retries; a committed return must stay successful.
                         report($e);
@@ -76,6 +102,7 @@ class AppServiceProvider extends ServiceProvider
             if ($user && method_exists($user, 'hasRole') && $user->hasRole(EmployeeRoleService::ROLE_ADMIN)) {
                 return true;
             }
+
             return null;
         });
 
@@ -98,6 +125,7 @@ class AppServiceProvider extends ServiceProvider
 
         Blade::if('role', function (string|array $roles) {
             $user = auth()->user();
+
             return $user && method_exists($user, 'hasRole') && $user->hasRole($roles);
         });
 

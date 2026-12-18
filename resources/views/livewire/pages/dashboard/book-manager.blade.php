@@ -356,24 +356,24 @@
                 }
 
                 $cond = strtolower($book->condition ? $book->condition->status : 'good');
-                $condBadgeClass = match($cond) {
-                    'new' => 'bg-[#DCFCE7] text-[#15803D]',
-                    'good' => 'bg-[#DBEAFE] text-[#1D4ED8]',
-                    'worn', 'fair' => 'bg-[#FEF3C7] text-[#B45309]',
-                    'damaged' => 'bg-[#FFEDD5] text-[#C2410C]',
-                    'lost' => 'bg-[#FEE2E2] text-[#B91C1C]',
-                    default => 'bg-slate-100 text-slate-600'
+                $condTextClass = match($cond) {
+                    'new' => 'text-[#15803D]',
+                    'good' => 'text-[#1D4ED8]',
+                    'worn', 'fair' => 'text-[#B45309]',
+                    'damaged' => 'text-[#C2410C]',
+                    'lost' => 'text-[#B91C1C]',
+                    default => 'text-slate-600'
                 };
 
                 $stat = strtolower($book->status);
-                $statBadgeClass = match($stat) {
-                    'available' => 'bg-[#DCFCE7] text-[#15803D]',
-                    'borrowed' => 'bg-[#DBEAFE] text-[#1D4ED8]',
-                    'damaged' => 'bg-[#FFEDD5] text-[#C2410C]',
-                    'lost' => 'bg-[#FEE2E2] text-[#B91C1C]',
-                    'reserved' => 'bg-amber-50 text-amber-700',
-                    'maintenance' => 'bg-slate-100 text-slate-700',
-                    default => 'bg-slate-100 text-slate-600'
+                $statTextClass = match($stat) {
+                    'available' => 'text-[#15803D]',
+                    'borrowed' => 'text-[#1D4ED8]',
+                    'damaged' => 'text-[#C2410C]',
+                    'lost' => 'text-[#B91C1C]',
+                    'reserved' => 'text-amber-700',
+                    'maintenance' => 'text-slate-700',
+                    default => 'text-slate-600'
                 };
 
                 $coverUrl = $detail && $detail->cover_image ? $detail->cover_url : null;
@@ -535,7 +535,7 @@
                             </div>
                             <div x-show="cols['condition'] !== false">
                                 <span class="block text-[11px] font-medium text-slate-400 mb-1">Condition</span>
-                                <span class="inline-flex items-center px-2.5 py-0.5 rounded text-[11px] font-semibold {{ $condBadgeClass }}">
+                                <span class="text-xs font-semibold {{ $condTextClass }}">
                                     {{ $book->condition ? $book->condition->status : 'Good' }}
                                 </span>
                             </div>
@@ -544,7 +544,7 @@
                                 @if($isTrashed)
                                     <span class="text-xs font-bold text-red-600">Deleted</span>
                                 @else
-                                    <span class="inline-flex items-center px-2.5 py-0.5 rounded text-[11px] font-semibold {{ $statBadgeClass }}">
+                                    <span class="text-xs font-semibold {{ $statTextClass }}">
                                         {{ ucfirst($book->status) }}
                                     </span>
                                 @endif
@@ -615,7 +615,7 @@
 
                 <!-- Condition Badge -->
                 <td x-show="cols['condition'] !== false" class="desktop-cell px-4 py-3 align-middle">
-                    <span class="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold leading-normal {{ $condBadgeClass }}">
+                    <span class="text-sm font-semibold {{ $condTextClass }}">
                         {{ $book->condition ? $book->condition->status : 'Good' }}
                     </span>
                 </td>
@@ -625,7 +625,7 @@
                     @if($isTrashed)
                         <span class="text-xs font-bold text-red-600">Deleted</span>
                     @else
-                        <span class="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold leading-normal {{ $statBadgeClass }}">
+                        <span class="text-sm font-semibold {{ $statTextClass }}">
                             {{ ucfirst($book->status) }}
                         </span>
                     @endif

@@ -2,12 +2,13 @@
 
 namespace App\Livewire\Admin;
 
+use App\Services\Announcements;
 use Livewire\Component;
-use App\Models\GlobalAnnouncement;
 
 class GlobalAnnouncementsManager extends Component
 {
     public $announcements = [];
+
     public $activeAnnouncement = [
         'id' => null,
         'status' => 'Enabled',
@@ -17,7 +18,9 @@ class GlobalAnnouncementsManager extends Component
         'starts_at' => '',
         'ends_at' => '',
     ];
+
     public $isEditing = false;
+
     public $showForm = false;
 
     public function mount()
@@ -27,7 +30,7 @@ class GlobalAnnouncementsManager extends Component
 
     public function loadAnnouncements()
     {
-        $this->announcements = GlobalAnnouncement::orderBy('created_at', 'desc')->get()->toArray();
+        $this->announcements = app(Announcements::class)->all(auth()->user());
     }
 
     public function create()
@@ -47,10 +50,10 @@ class GlobalAnnouncementsManager extends Component
 
     public function edit($id)
     {
-        $announcement = GlobalAnnouncement::find($id);
+        $announcement = app(Announcements::class)->find(auth()->user(), (int) $id);
         if ($announcement) {
             $this->activeAnnouncement = $announcement->toArray();
-            
+
             // Format dates for datetime-local input
             if ($this->activeAnnouncement['starts_at']) {
                 $this->activeAnnouncement['starts_at'] = date('Y-m-d\TH:i', strtotime($this->activeAnnouncement['starts_at']));
@@ -58,7 +61,7 @@ class GlobalAnnouncementsManager extends Component
             if ($this->activeAnnouncement['ends_at']) {
                 $this->activeAnnouncement['ends_at'] = date('Y-m-d\TH:i', strtotime($this->activeAnnouncement['ends_at']));
             }
-            
+
             $this->isEditing = true;
             $this->showForm = true;
         }
@@ -73,25 +76,8 @@ class GlobalAnnouncementsManager extends Component
             'activeAnnouncement.display_style' => 'required|in:Information,Notice,Warning,Critical',
         ]);
 
-        $data = $this->activeAnnouncement;
-        $data['starts_at'] = empty($data['starts_at']) ? null : $data['starts_at'];
-        $data['ends_at'] = empty($data['ends_at']) ? null : $data['ends_at'];
-
-        if ($this->isEditing && $data['id']) {
-            GlobalAnnouncement::where('id', $data['id'])->update([
-                'title' => $data['title'],
-                'message' => $data['message'],
-                'status' => $data['status'],
-                'display_style' => $data['display_style'],
-                'starts_at' => $data['starts_at'],
-                'ends_at' => $data['ends_at'],
-            ]);
-            $this->dispatch('toast', message: 'Announcement updated successfully.');
-        } else {
-            $data['created_by'] = auth()->id();
-            GlobalAnnouncement::create($data);
-            $this->dispatch('toast', message: 'Announcement created successfully.');
-        }
+        app(Announcements::class)->save(auth()->user(), $this->activeAnnouncement, (bool) $this->isEditing);
+        $this->dispatch('toast', message: $this->isEditing ? 'Announcement updated successfully.' : 'Announcement created successfully.');
 
         $this->showForm = false;
         $this->loadAnnouncements();
@@ -104,7 +90,7 @@ class GlobalAnnouncementsManager extends Component
 
     public function delete($id)
     {
-        GlobalAnnouncement::where('id', $id)->delete();
+        app(Announcements::class)->delete(auth()->user(), (int) $id);
         $this->dispatch('toast', message: 'Announcement deleted.');
         $this->loadAnnouncements();
     }

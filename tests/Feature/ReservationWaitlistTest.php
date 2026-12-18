@@ -2,17 +2,24 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Components\Notification\NotificationContent;
 use App\Models\Account;
 use App\Models\Book;
+use App\Models\BookReservation;
+use App\Models\BorrowingTransaction;
 use App\Models\ReservationWaitlist;
 use App\Notifications\Alerts;
-use App\Services\ReservationWaitlistService;
+use App\Services\LostBookService;
 use App\Services\ReservationApprovalService;
+use App\Services\ReservationNotificationService;
 use App\Services\ReservationSettings;
+use App\Services\ReservationWaitlistService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
+use Livewire\Livewire;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class ReservationWaitlistTest extends TestCase
@@ -20,28 +27,121 @@ class ReservationWaitlistTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Schema::create('roles', function (Blueprint $t) { $t->id(); $t->string('name')->nullable(); });
-        Schema::create('permissions', function (Blueprint $t) { $t->id(); $t->string('name'); });
-        Schema::create('account_permissions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->unsignedBigInteger('permission_id'); $t->boolean('is_allowed'); $t->timestamps(); });
-        Schema::create('role_permissions', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('role_id'); $t->unsignedBigInteger('permission_id'); $t->boolean('is_allowed'); });
-        Schema::create('reservation_statuses', function (Blueprint $t) { $t->id(); $t->string('status'); });
-        Schema::create('accounts', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('role_id')->nullable(); $t->unsignedBigInteger('status_id')->nullable(); $t->string('email')->nullable(); $t->boolean('reservations_blocked')->default(false); $t->softDeletes(); });
-        Schema::create('librarians', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->softDeletes(); });
+        Schema::create('account_statuses', function (Blueprint $t) {
+            $t->id();
+            $t->string('status_name');
+        });
+        DB::table('account_statuses')->insert(['id' => 1, 'status_name' => 'Active']);
+        Schema::create('roles', function (Blueprint $t) {
+            $t->id();
+            $t->string('name')->nullable();
+        });
+        Schema::create('permissions', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        Schema::create('account_permissions', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->unsignedBigInteger('permission_id');
+            $t->boolean('is_allowed');
+            $t->timestamps();
+        });
+        Schema::create('role_permissions', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('role_id');
+            $t->unsignedBigInteger('permission_id');
+            $t->boolean('is_allowed');
+        });
+        Schema::create('reservation_statuses', function (Blueprint $t) {
+            $t->id();
+            $t->string('status');
+        });
+        Schema::create('accounts', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('role_id')->nullable();
+            $t->unsignedBigInteger('status_id')->nullable();
+            $t->string('email')->nullable();
+            $t->boolean('reservations_blocked')->default(false);
+            $t->softDeletes();
+        });
+        Schema::create('librarians', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->softDeletes();
+        });
         (require database_path('migrations/2026_11_01_000002_create_audit_logs_table.php'))->up();
         (require database_path('migrations/2026_11_01_000003_add_action_context_to_audit_logs.php'))->up();
-        Schema::create('students', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->softDeletes(); });
-        Schema::create('book_datas', function (Blueprint $t) { $t->id(); $t->string('book_title'); $t->softDeletes(); });
-        Schema::create('book_details', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_data_id'); $t->string('catalog_kind')->default('book'); $t->softDeletes(); });
-        Schema::create('periodical_issues', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->boolean('borrowable')->default(true); $t->integer('loan_days')->nullable(); $t->timestamps(); });
-        Schema::create('books', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->string('status'); $t->timestamps(); $t->softDeletes(); });
-        Schema::create('book_reservations', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_id'); $t->unsignedBigInteger('student_id'); $t->unsignedBigInteger('account_id'); $t->unsignedBigInteger('reservation_status_id'); $t->dateTime('reservation_date'); $t->dateTime('due_date'); $t->dateTime('approved_date')->nullable(); $t->dateTime('cancelled_date')->nullable(); $t->text('comment')->nullable(); $t->timestamps(); $t->softDeletes(); });
-        Schema::create('reservation_waitlist', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('book_detail_id'); $t->unsignedBigInteger('account_id'); $t->unsignedBigInteger('student_id'); $t->string('status')->default('waiting'); $t->unsignedBigInteger('book_reservation_id')->nullable(); $t->timestamps(); });
+        Schema::create('students', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->softDeletes();
+        });
+        Schema::create('book_datas', function (Blueprint $t) {
+            $t->id();
+            $t->string('book_title');
+            $t->softDeletes();
+        });
+        Schema::create('book_details', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_data_id');
+            $t->string('catalog_kind')->default('book');
+            $t->softDeletes();
+        });
+        Schema::create('periodical_issues', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_detail_id');
+            $t->boolean('borrowable')->default(true);
+            $t->integer('loan_days')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('books', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_detail_id');
+            $t->string('status');
+            $t->timestamps();
+            $t->softDeletes();
+        });
+        Schema::create('book_reservations', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_id');
+            $t->unsignedBigInteger('student_id');
+            $t->unsignedBigInteger('account_id');
+            $t->unsignedBigInteger('reservation_status_id');
+            $t->dateTime('reservation_date');
+            $t->dateTime('due_date');
+            $t->dateTime('approved_date')->nullable();
+            $t->dateTime('cancelled_date')->nullable();
+            $t->text('comment')->nullable();
+            $t->timestamps();
+            $t->softDeletes();
+        });
+        Schema::create('reservation_waitlist', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('book_detail_id');
+            $t->unsignedBigInteger('account_id');
+            $t->unsignedBigInteger('student_id');
+            $t->string('status')->default('waiting');
+            $t->unsignedBigInteger('book_reservation_id')->nullable();
+            $t->timestamps();
+        });
         Schema::create('borrowing_transactions', function (Blueprint $t) {
-            $t->id(); $t->unsignedBigInteger('school_id'); $t->unsignedBigInteger('book_id'); $t->unsignedBigInteger('borrow_type_id');
-            $t->dateTime('due_date'); $t->dateTime('return_date')->nullable(); $t->dateTime('lost_at')->nullable();
-            $t->unsignedBigInteger('lost_reported_by_id')->nullable(); $t->text('lost_note')->nullable();
-            $t->dateTime('lost_resolved_at')->nullable(); $t->unsignedBigInteger('lost_resolved_by_id')->nullable(); $t->text('lost_resolution_note')->nullable();
-            $t->unsignedBigInteger('received_by_id')->nullable(); $t->unsignedBigInteger('return_condition_id')->nullable(); $t->text('return_condition_note')->nullable(); $t->timestamps();
+            $t->id();
+            $t->unsignedBigInteger('school_id');
+            $t->unsignedBigInteger('book_id');
+            $t->unsignedBigInteger('borrow_type_id');
+            $t->dateTime('due_date');
+            $t->dateTime('return_date')->nullable();
+            $t->dateTime('lost_at')->nullable();
+            $t->unsignedBigInteger('lost_reported_by_id')->nullable();
+            $t->text('lost_note')->nullable();
+            $t->dateTime('lost_resolved_at')->nullable();
+            $t->unsignedBigInteger('lost_resolved_by_id')->nullable();
+            $t->text('lost_resolution_note')->nullable();
+            $t->unsignedBigInteger('received_by_id')->nullable();
+            $t->unsignedBigInteger('return_condition_id')->nullable();
+            $t->text('return_condition_note')->nullable();
+            $t->timestamps();
         });
         (require database_path('migrations/2026_10_28_111951_create_notifications_table.php'))->up();
         (require database_path('migrations/2026_11_01_000004_create_reservation_notification_deliveries.php'))->up();
@@ -57,13 +157,19 @@ class ReservationWaitlistTest extends TestCase
     public function test_lost_report_and_resolution_preserve_loan_and_copy_history(): void
     {
         Schema::table('books', fn (Blueprint $t) => $t->unsignedBigInteger('book_condition_id')->nullable());
-        Schema::create('book_conditions', function (Blueprint $t) { $t->id(); $t->string('status'); });
-        Schema::create('borrow_types', function (Blueprint $t) { $t->id(); $t->string('name'); });
+        Schema::create('book_conditions', function (Blueprint $t) {
+            $t->id();
+            $t->string('status');
+        });
+        Schema::create('borrow_types', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
         DB::table('book_conditions')->insert([['id' => 1, 'status' => 'Good'], ['id' => 5, 'status' => 'Lost']]);
         DB::table('borrow_types')->insert(['id' => 1, 'name' => 'Regular Check-out']);
         DB::table('borrowing_transactions')->insert(['id' => 1, 'school_id' => 1, 'book_id' => 1, 'borrow_type_id' => 1, 'due_date' => now()->addDay()]);
-        $librarian = new \App\Models\Librarian(); $librarian->id = 1;
-        $service = app(\App\Services\LostBookService::class);
+        $librarian = StaffActor::make(1);
+        $service = app(LostBookService::class);
         $service->report(1, 1, $librarian, 'Student reported it missing');
         $this->assertDatabaseHas('books', ['id' => 1, 'status' => 'lost', 'book_condition_id' => 5]);
         $this->assertDatabaseHas('borrowing_transactions', ['id' => 1, 'return_date' => null, 'lost_resolved_at' => null]);
@@ -71,7 +177,7 @@ class ReservationWaitlistTest extends TestCase
         $this->assertDatabaseHas('books', ['id' => 1, 'status' => 'lost']);
         $this->assertDatabaseHas('borrowing_transactions', ['id' => 1, 'return_date' => null, 'lost_resolution_note' => 'Case settled']);
         $service->resolve(1, 1, $librarian, 'Book found', 1);
-        $loan = \App\Models\BorrowingTransaction::findOrFail(1);
+        $loan = BorrowingTransaction::findOrFail(1);
         $this->assertNotNull($loan->lost_at);
         $this->assertNotNull($loan->lost_resolved_at);
         $this->assertNotNull($loan->return_date);
@@ -88,7 +194,7 @@ class ReservationWaitlistTest extends TestCase
         DB::transaction(fn () => $service->suspendUnavailable(1));
         $this->assertSame(['lost_unavailable', 'lost_unavailable'], ReservationWaitlist::orderBy('id')->pluck('status')->all());
         DB::table('books')->where('id', 1)->update(['status' => 'borrowed']);
-        $service->reopen(1);
+        $service->reopen(StaffActor::make(), 1);
         $this->assertSame([1, 2], ReservationWaitlist::where('status', 'waiting')->orderBy('id')->pluck('account_id')->all());
     }
 
@@ -118,8 +224,8 @@ class ReservationWaitlistTest extends TestCase
             'id' => 10, 'book_id' => 1, 'student_id' => 1, 'account_id' => 1,
             'reservation_status_id' => 1, 'reservation_date' => now(), 'due_date' => now()->addDay(),
         ]);
-        $reservation = \App\Models\BookReservation::findOrFail(10);
-        $service = app(\App\Services\ReservationNotificationService::class);
+        $reservation = BookReservation::findOrFail(10);
+        $service = app(ReservationNotificationService::class);
         DB::transaction(function () use ($service, $reservation) {
             $service->notifyStaff($reservation);
             $service->notifyStaff($reservation);
@@ -155,7 +261,7 @@ class ReservationWaitlistTest extends TestCase
             'id' => 10, 'book_id' => 1, 'student_id' => 1, 'account_id' => 1,
             'reservation_status_id' => 1, 'reservation_date' => now(), 'due_date' => now()->addDay(),
         ]);
-        app(\App\Services\ReservationNotificationService::class)->notifyStaff(\App\Models\BookReservation::findOrFail(10), 3);
+        app(ReservationNotificationService::class)->notifyStaff(BookReservation::findOrFail(10), 3);
         $this->assertDatabaseCount('notifications', 1);
         $this->assertDatabaseHas('reservation_notification_deliveries', ['reservation_id' => 10, 'account_id' => 4]);
     }
@@ -168,11 +274,11 @@ class ReservationWaitlistTest extends TestCase
             'id' => 10, 'book_id' => 1, 'student_id' => 1, 'account_id' => 1,
             'reservation_status_id' => 1, 'reservation_date' => now(), 'due_date' => now()->addDay(),
         ]);
-        app(\App\Services\ReservationNotificationService::class)->notifyStaff(\App\Models\BookReservation::findOrFail(10));
+        app(ReservationNotificationService::class)->notifyStaff(BookReservation::findOrFail(10));
         $own = DB::table('notifications')->where('notifiable_id', 3)->value('id');
         $other = DB::table('notifications')->where('notifiable_id', 4)->value('id');
         $this->actingAs(Account::findOrFail(3));
-        \Livewire\Livewire::test(\App\Livewire\Components\Notification\NotificationContent::class)
+        Livewire::test(NotificationContent::class)
             ->call('markAsRead', $other)->call('markAsRead', $own);
         $this->assertNotNull(DB::table('notifications')->where('id', $own)->value('read_at'));
         $this->assertNull(DB::table('notifications')->where('id', $other)->value('read_at'));
@@ -188,7 +294,7 @@ class ReservationWaitlistTest extends TestCase
                 'data' => json_encode(['title' => 'Notice']), 'created_at' => '2026-01-01 00:00:00', 'updated_at' => now(),
             ]);
         }
-        $component = new \App\Livewire\Components\Notification\NotificationContent();
+        $component = new NotificationContent;
         $first = $component->page();
         $second = $component->page($first['cursor']);
         $third = $component->page($second['cursor']);
@@ -266,7 +372,7 @@ class ReservationWaitlistTest extends TestCase
         $this->travelTo(now()->setTime(10, 0));
         app(ReservationWaitlistService::class)->join(1, Account::findOrFail(1));
         Book::findOrFail(1)->update(['status' => 'available']);
-        $reservation = \App\Models\BookReservation::firstOrFail();
+        $reservation = BookReservation::firstOrFail();
         $deadline = $reservation->due_date->toDateTimeString();
         $approval = app(ReservationApprovalService::class);
 
@@ -292,7 +398,7 @@ class ReservationWaitlistTest extends TestCase
     {
         app(ReservationWaitlistService::class)->join(1, Account::findOrFail(1));
         Book::findOrFail(1)->update(['status' => 'available']);
-        $reservation = \App\Models\BookReservation::firstOrFail();
+        $reservation = BookReservation::firstOrFail();
         DB::table('borrowing_transactions')->insert([
             'school_id' => 1, 'book_id' => 1, 'borrow_type_id' => 1, 'due_date' => now()->subDay(),
         ]);
@@ -311,7 +417,10 @@ class ReservationWaitlistTest extends TestCase
         config(['settings.reservation.max_pickup_days' => 3, 'settings.reservation.auto_approve' => false]);
         $this->assertSame(3, ReservationSettings::maxPickupDays());
         $this->assertFalse(ReservationSettings::autoApprove());
-        Schema::create('system_settings', function (Blueprint $t) { $t->string('setting_key'); $t->text('setting_value')->nullable(); });
+        Schema::create('system_settings', function (Blueprint $t) {
+            $t->string('setting_key');
+            $t->text('setting_value')->nullable();
+        });
         DB::table('system_settings')->insert(['setting_key' => 'reservation.auto_approve', 'setting_value' => 'true']);
         $this->assertTrue(ReservationSettings::autoApprove());
         $this->assertSame(3, ReservationSettings::maxPickupDays());
@@ -321,10 +430,10 @@ class ReservationWaitlistTest extends TestCase
     {
         app(ReservationWaitlistService::class)->join(1, Account::findOrFail(1));
         Book::findOrFail(1)->update(['status' => 'available']);
-        $reservation = \App\Models\BookReservation::firstOrFail();
+        $reservation = BookReservation::firstOrFail();
         $reservation->update(['due_date' => now()->subMinute()]);
         try {
-            app(ReservationApprovalService::class)->approve($reservation->id);
+            app(ReservationApprovalService::class)->approve(StaffActor::make(), $reservation->id);
             $this->fail('Expired reservations must not be approved.');
         } catch (\DomainException $e) {
             $this->assertStringContainsString('deadline', $e->getMessage());

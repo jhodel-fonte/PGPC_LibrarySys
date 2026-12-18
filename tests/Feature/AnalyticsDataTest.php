@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Livewire\Pages\Dashboard\Analytics;
+use App\Models\Account;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\ViewErrorBag;
 use Tests\TestCase;
 
 class AnalyticsDataTest extends TestCase
@@ -14,13 +16,53 @@ class AnalyticsDataTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        foreach (['borrowing_transactions', 'students', 'books', 'book_details', 'book_datas'] as $table) Schema::dropIfExists($table);
-        Schema::create('borrow_types', function (Blueprint $table) { $table->id(); $table->string('name'); });
-        Schema::create('students', function (Blueprint $table) { $table->id(); $table->string('first_name'); $table->string('last_name'); $table->string('program')->nullable(); $table->string('gender')->nullable(); $table->softDeletes(); });
-        Schema::create('book_datas', function (Blueprint $table) { $table->id(); $table->string('book_title'); $table->softDeletes(); });
-        Schema::create('book_details', function (Blueprint $table) { $table->id(); $table->integer('book_data_id'); $table->softDeletes(); });
-        Schema::create('books', function (Blueprint $table) { $table->id(); $table->integer('book_detail_id'); $table->softDeletes(); });
-        Schema::create('borrowing_transactions', function (Blueprint $table) { $table->id(); $table->integer('school_id'); $table->integer('book_id'); $table->integer('borrow_type_id')->nullable(); $table->string('program_at_issue')->nullable(); $table->string('year_level_at_issue')->nullable(); $table->dateTime('issued_date'); $table->dateTime('due_date'); $table->dateTime('return_date')->nullable(); $table->dateTime('lost_at')->nullable(); });
+        $actor = \Mockery::mock(Account::class)->makePartial();
+        $actor->shouldReceive('isDeactivated')->andReturnFalse();
+        $actor->shouldReceive('hasRole')->andReturnFalse();
+        $actor->shouldReceive('hasPermission')->andReturnUsing(fn ($permission) => $permission === 'view_reports');
+        $this->actingAs($actor);
+        foreach (['borrowing_transactions', 'students', 'books', 'book_details', 'book_datas'] as $table) {
+            Schema::dropIfExists($table);
+        }
+        Schema::create('borrow_types', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+        });
+        Schema::create('students', function (Blueprint $table) {
+            $table->id();
+            $table->string('first_name');
+            $table->string('last_name');
+            $table->string('program')->nullable();
+            $table->string('gender')->nullable();
+            $table->softDeletes();
+        });
+        Schema::create('book_datas', function (Blueprint $table) {
+            $table->id();
+            $table->string('book_title');
+            $table->softDeletes();
+        });
+        Schema::create('book_details', function (Blueprint $table) {
+            $table->id();
+            $table->integer('book_data_id');
+            $table->softDeletes();
+        });
+        Schema::create('books', function (Blueprint $table) {
+            $table->id();
+            $table->integer('book_detail_id');
+            $table->softDeletes();
+        });
+        Schema::create('borrowing_transactions', function (Blueprint $table) {
+            $table->id();
+            $table->integer('school_id');
+            $table->integer('book_id');
+            $table->integer('borrow_type_id')->nullable();
+            $table->string('program_at_issue')->nullable();
+            $table->string('year_level_at_issue')->nullable();
+            $table->dateTime('issued_date');
+            $table->dateTime('due_date');
+            $table->dateTime('return_date')->nullable();
+            $table->dateTime('lost_at')->nullable();
+        });
     }
 
     public function test_real_counts_compare_ranges_and_current_due_status(): void
@@ -56,7 +98,7 @@ class AnalyticsDataTest extends TestCase
         $this->assertSame('A book', $data['topTitles']->first()->label);
         $this->assertSame(2, $data['topTitles']->first()->total);
         $this->assertContains('Not recorded at issue', $data['years']->pluck('label')->all());
-        $html = $analytics->render()->with(get_object_vars($analytics))->with('errors', new \Illuminate\Support\ViewErrorBag())->render();
+        $html = $analytics->render()->with(get_object_vars($analytics))->with('errors', new ViewErrorBag)->render();
         $this->assertStringContainsString('Circulation trend', $html);
         $this->assertStringContainsString('#102B70', $html);
     }

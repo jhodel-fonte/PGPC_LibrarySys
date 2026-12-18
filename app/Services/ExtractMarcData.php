@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Account;
 use App\Models\Author;
 use App\Models\Book;
 use App\Models\BookCondition;
@@ -12,15 +13,13 @@ use App\Models\Category;
 use App\Models\Language;
 use App\Models\Publisher;
 use Carbon\Carbon;
-use Exception;
 use File_MARC_Control_Field;
-use File_MARC_Data_Field;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 use Scriptotek\Marc\Collection;
 use Scriptotek\Marc\Record;
-use Scriptotek\Marc\BibliographicRecord;
 
 class ExtractMarcData
 {
@@ -43,17 +42,17 @@ class ExtractMarcData
      * Cache extracted MARC records and summary for fast pagination and low Livewire state overhead.
      * Automatically purged after 30 minutes.
      *
-     * @param string $key Unique import key
-     * @param array $records Extracted bibliographic records
-     * @param array $summary Batch file summary
-     * @param int $ttlMinutes Time-to-live in minutes (defaults to 30 minutes)
+     * @param  string  $key  Unique import key
+     * @param  array  $records  Extracted bibliographic records
+     * @param  array  $summary  Batch file summary
+     * @param  int  $ttlMinutes  Time-to-live in minutes (defaults to 30 minutes)
      */
     public function cacheRecords(string $key, array $records, array $summary = [], int $ttlMinutes = self::DEFAULT_CACHE_TTL_MINUTES): void
     {
         $now = Carbon::now();
         $expiresAt = $now->copy()->addMinutes($ttlMinutes);
 
-        Cache::put(self::CACHE_PREFIX . $key, [
+        Cache::put(self::CACHE_PREFIX.$key, [
             'records' => $records,
             'summary' => $summary,
             'cached_at' => $now->toIso8601String(),
@@ -65,21 +64,17 @@ class ExtractMarcData
     /**
      * Retrieve cached MARC batch records.
      *
-     * @param string $key
      * @return array|null Returns ['records' => array, 'summary' => array]|null
      */
     public function getCachedRecords(string $key): ?array
     {
-        return Cache::get(self::CACHE_PREFIX . $key);
+        return Cache::get(self::CACHE_PREFIX.$key);
     }
 
     /**
      * Update the cached records (e.g. when excluding records from the batch).
      *
-     * @param string $key
-     * @param array $records
-     * @param array|null $summary
-     * @param int $ttlMinutes Defaults to 30 minutes
+     * @param  int  $ttlMinutes  Defaults to 30 minutes
      */
     public function updateCachedRecords(string $key, array $records, ?array $summary = null, int $ttlMinutes = self::DEFAULT_CACHE_TTL_MINUTES): void
     {
@@ -96,26 +91,22 @@ class ExtractMarcData
 
         $ttl = Carbon::now()->lessThan($expiresAt) ? $expiresAt : Carbon::now()->addMinutes($ttlMinutes);
 
-        Cache::put(self::CACHE_PREFIX . $key, $cached, $ttl);
+        Cache::put(self::CACHE_PREFIX.$key, $cached, $ttl);
     }
 
     /**
      * Clear cached records for the given import key.
-     *
-     * @param string $key
      */
     public function clearCachedRecords(string $key): void
     {
-        Cache::forget(self::CACHE_PREFIX . $key);
+        Cache::forget(self::CACHE_PREFIX.$key);
     }
 
     /**
      * Cache the uploaded MARC filename with a 30-minute TTL to detect duplicate uploads.
      *
-     * @param string $fileName
-     * @param string $importKey
-     * @param array $extra Metadata (size, total_records, etc.)
-     * @param int $ttlMinutes Defaults to 30 minutes
+     * @param  array  $extra  Metadata (size, total_records, etc.)
+     * @param  int  $ttlMinutes  Defaults to 30 minutes
      */
     public function cacheFilename(string $fileName, string $importKey, array $extra = [], int $ttlMinutes = self::DEFAULT_CACHE_TTL_MINUTES): void
     {
@@ -123,7 +114,7 @@ class ExtractMarcData
         $now = Carbon::now();
         $expiresAt = $now->copy()->addMinutes($ttlMinutes);
 
-        Cache::put(self::FILENAME_CACHE_PREFIX . $cacheKey, [
+        Cache::put(self::FILENAME_CACHE_PREFIX.$cacheKey, [
             'filename' => basename($fileName),
             'import_key' => $importKey,
             'size' => $extra['size'] ?? '',
@@ -139,45 +130,40 @@ class ExtractMarcData
     /**
      * Check if a file with this name was uploaded within the 30-minute window.
      *
-     * @param string $fileName
      * @return array|null Returns metadata array or null if expired/not found
      */
     public function getCachedFileByName(string $fileName): ?array
     {
         $cacheKey = self::normalizeFileNameKey($fileName);
-        $data = Cache::get(self::FILENAME_CACHE_PREFIX . $cacheKey);
+        $data = Cache::get(self::FILENAME_CACHE_PREFIX.$cacheKey);
 
-        if (!$data || !is_array($data)) {
+        if (! $data || ! is_array($data)) {
             return null;
         }
 
         // Verify if batch records are still available in memory cache
-        $data['records_available'] = !empty($data['import_key']) && Cache::has(self::CACHE_PREFIX . $data['import_key']);
+        $data['records_available'] = ! empty($data['import_key']) && Cache::has(self::CACHE_PREFIX.$data['import_key']);
 
         return $data;
     }
 
     /**
      * Clear the filename cache entry for a given filename.
-     *
-     * @param string $fileName
      */
     public function clearFilenameCache(string $fileName): void
     {
         $cacheKey = self::normalizeFileNameKey($fileName);
-        Cache::forget(self::FILENAME_CACHE_PREFIX . $cacheKey);
+        Cache::forget(self::FILENAME_CACHE_PREFIX.$cacheKey);
     }
 
     /**
      * Normalize filename into a consistent cache key.
-     *
-     * @param string $fileName
-     * @return string
      */
     public static function normalizeFileNameKey(string $fileName): string
     {
         return md5(strtolower(trim(basename($fileName))));
     }
+
     /**
      * Common MARC 21 Tag Dictionary for cataloging UI inspection.
      */
@@ -249,14 +235,14 @@ class ExtractMarcData
     /**
      * Extract bibliographic records from a MARC file on disk.
      *
-     * @param string $filePath Absolute or relative path to the .mrc / .marc / .xml file
-     * @param string|null $originalName Original filename for UI summary
-     * @param string|null $cacheKey Optional cache key to automatically cache extracted records
+     * @param  string  $filePath  Absolute or relative path to the .mrc / .marc / .xml file
+     * @param  string|null  $originalName  Original filename for UI summary
+     * @param  string|null  $cacheKey  Optional cache key to automatically cache extracted records
      * @return array ['success' => bool, 'summary' => array, 'records' => array, 'error' => ?string]
      */
     public function extractFromFile(string $filePath, ?string $originalName = null, ?string $cacheKey = null, int $ttlMinutes = self::DEFAULT_CACHE_TTL_MINUTES): array
     {
-        if (!file_exists($filePath)) {
+        if (! file_exists($filePath)) {
             return [
                 'success' => false,
                 'summary' => [],
@@ -269,68 +255,68 @@ class ExtractMarcData
             // Attempt to load collection using scriptotek/marc
             $collection = Collection::fromFile($filePath);
             $result = $this->processCollection($collection, $filePath, $originalName);
-            if ($result['success'] && !empty($cacheKey)) {
+            if ($result['success'] && ! empty($cacheKey)) {
                 $this->cacheRecords($cacheKey, $result['records'], $result['summary'], $ttlMinutes);
-                if (!empty($originalName)) {
+                if (! empty($originalName)) {
                     $this->cacheFilename($originalName, $cacheKey, [
                         'size' => $result['summary']['size'] ?? '',
                         'total_records' => $result['summary']['total_parsed'] ?? count($result['records']),
                     ], $ttlMinutes);
                 }
             }
+
             return $result;
         } catch (\Throwable $e) {
-            Log::warning("ExtractMarcData::extractFromFile fallback attempt: " . $e->getMessage());
+            Log::warning('ExtractMarcData::extractFromFile fallback attempt: '.$e->getMessage());
 
             // Fallback attempt: read file string directly
             try {
                 $rawContent = file_get_contents($filePath);
-                if (!empty($rawContent)) {
+                if (! empty($rawContent)) {
                     $collection = Collection::fromString($rawContent);
                     $result = $this->processCollection($collection, $filePath, $originalName);
-                    if ($result['success'] && !empty($cacheKey)) {
+                    if ($result['success'] && ! empty($cacheKey)) {
                         $this->cacheRecords($cacheKey, $result['records'], $result['summary'], $ttlMinutes);
-                        if (!empty($originalName)) {
+                        if (! empty($originalName)) {
                             $this->cacheFilename($originalName, $cacheKey, [
                                 'size' => $result['summary']['size'] ?? '',
                                 'total_records' => $result['summary']['total_parsed'] ?? count($result['records']),
                             ], $ttlMinutes);
                         }
                     }
+
                     return $result;
                 }
             } catch (\Throwable $fallbackEx) {
-                Log::error("ExtractMarcData::extractFromFile failed completely: " . $fallbackEx->getMessage());
+                Log::error('ExtractMarcData::extractFromFile failed completely: '.$fallbackEx->getMessage());
             }
 
             return [
                 'success' => false,
                 'summary' => [],
                 'records' => [],
-                'error' => "Failed to parse MARC exchange record: " . $e->getMessage(),
+                'error' => 'Failed to parse MARC exchange record: '.$e->getMessage(),
             ];
         }
     }
 
     /**
      * Extract bibliographic records from a raw MARC string.
-     *
-     * @param string $rawMarc
-     * @param string $fileName
-     * @return array
      */
     public function extractFromString(string $rawMarc, string $fileName = 'batch_records.mrc'): array
     {
         try {
             $collection = Collection::fromString($rawMarc);
+
             return $this->processCollection($collection, null, $fileName);
         } catch (\Throwable $e) {
-            Log::error("ExtractMarcData::extractFromString error: " . $e->getMessage());
+            Log::error('ExtractMarcData::extractFromString error: '.$e->getMessage());
+
             return [
                 'success' => false,
                 'summary' => [],
                 'records' => [],
-                'error' => "Failed to parse MARC string: " . $e->getMessage(),
+                'error' => 'Failed to parse MARC string: '.$e->getMessage(),
             ];
         }
     }
@@ -352,15 +338,15 @@ class ExtractMarcData
                         $index++;
                     }
                 } catch (\Throwable $recErr) {
-                    Log::warning("ExtractMarcData::processCollection: Error parsing record at index {$index}: " . $recErr->getMessage());
+                    Log::warning("ExtractMarcData::processCollection: Error parsing record at index {$index}: ".$recErr->getMessage());
                 }
             }
         } catch (\Throwable $streamErr) {
-            Log::warning("ExtractMarcData::processCollection: Collection iteration stopped at index {$index}: " . $streamErr->getMessage());
+            Log::warning("ExtractMarcData::processCollection: Collection iteration stopped at index {$index}: ".$streamErr->getMessage());
         }
 
-        $readyCount = count(array_filter($records, fn($r) => ($r['status'] ?? '') === 'ready'));
-        $warningCount = count(array_filter($records, fn($r) => ($r['status'] ?? '') === 'warning'));
+        $readyCount = count(array_filter($records, fn ($r) => ($r['status'] ?? '') === 'ready'));
+        $warningCount = count(array_filter($records, fn ($r) => ($r['status'] ?? '') === 'warning'));
 
         $summary = [
             'name' => $originalName ?: ($filePath ? basename($filePath) : 'MARC_Records_Batch.mrc'),
@@ -390,8 +376,9 @@ class ExtractMarcData
             return '0 KB';
         }
         $units = ['B', 'KB', 'MB', 'GB'];
-        $power = $bytes > 0 ? (int)floor(log($bytes, 1024)) : 0;
-        return round($bytes / pow(1024, $power), $precision) . ' ' . $units[$power];
+        $power = $bytes > 0 ? (int) floor(log($bytes, 1024)) : 0;
+
+        return round($bytes / pow(1024, $power), $precision).' '.$units[$power];
     }
 
     /**
@@ -463,10 +450,10 @@ class ExtractMarcData
         }
 
         $status = empty($warnings) ? 'ready' : 'warning';
-        $warningMessage = !empty($warnings) ? implode('; ', $warnings) : null;
+        $warningMessage = ! empty($warnings) ? implode('; ', $warnings) : null;
 
         return [
-            'id' => (string)$index,
+            'id' => (string) $index,
             'control_number' => $controlNumber,
             'leader' => $leader,
             'title' => $titleInfo['title'] ?: 'Untitled Record',
@@ -483,7 +470,7 @@ class ExtractMarcData
             'dewey' => $dewey,
             'publisher' => $imprint['publisher'] ?: 'Independent / Unknown',
             'place' => $imprint['place'] ?: null,
-            'year' => $imprint['year'] ?: (string)date('Y'),
+            'year' => $imprint['year'] ?: (string) date('Y'),
             'edition' => $edition,
             'pages' => $pages,
             'subjects' => $subjects,
@@ -501,16 +488,34 @@ class ExtractMarcData
     /**
      * Batch import multiple bibliographic records into PostgreSQL database.
      *
-     * @param array $records Array of parsed record data
-     * @param array $options Options (default_collection, default_copies, accession_prefix, start_accession_number, duplicate_policy)
+     * @param  array  $records  Array of parsed record data
+     * @param  array  $options  Options (default_collection, default_copies, accession_prefix, start_accession_number, duplicate_policy)
      * @return array Result counts and details
      */
-    public function importRecords(array $records, array $options = []): array
+    public function importRecords(?Account $actor, array $records, array $options = []): array
+    {
+        return AuditTrail::forActor($actor, function () use ($actor, $records, $options) {
+            abort_unless($actor && ! $actor->isDeactivated() && $actor->can('create', Book::class), 403);
+            Validator::make(compact('records', 'options'), [
+                'records' => 'required|array|min:1|max:5000', 'records.*' => 'array',
+                'options.default_copies' => 'sometimes|integer|min:1|max:100', 'options.duplicate_policy' => 'sometimes|in:skip,update,always_create',
+                'options.accession_prefix' => 'sometimes|nullable|string|max:100', 'options.start_accession_number' => 'sometimes|integer|min:1',
+            ])->validate();
+            $result = $this->performImportRecords($records, $options);
+            if ($result['failed_count'] > 0 && DB::transactionLevel() === 0) {
+                AuditTrail::security('catalog.marc_import', 'failed', $actor, ['reason' => 'row_rejected'], 'business');
+            }
+
+            return $result;
+        }, 'catalog.marc_import');
+    }
+
+    private function performImportRecords(array $records, array $options = []): array
     {
         $defaultCollection = $options['default_collection'] ?? 'General Circulation';
-        $defaultCopies = max(1, (int)($options['default_copies'] ?? 1));
+        $defaultCopies = max(1, (int) ($options['default_copies'] ?? 1));
         $accessionPrefix = $options['accession_prefix'] ?? 'PGPC-2026-';
-        $startAccessionNumber = (int)($options['start_accession_number'] ?? 1001);
+        $startAccessionNumber = (int) ($options['start_accession_number'] ?? 1001);
         $duplicatePolicy = $options['duplicate_policy'] ?? 'skip'; // 'skip', 'update', 'always_create'
 
         $importedCount = 0;
@@ -527,16 +532,16 @@ class ExtractMarcData
 
                 $rawTitle = trim($record['title'] ?? 'Untitled');
                 $title = mb_substr($rawTitle, 0, 255);
-                $rawIsbn = !empty($record['isbn']) ? trim($record['isbn']) : null;
+                $rawIsbn = ! empty($record['isbn']) ? trim($record['isbn']) : null;
                 $isbn = $rawIsbn ? mb_substr($rawIsbn, 0, 255) : null;
 
                 $kind = in_array($record['catalog_kind'] ?? null, ['journal', 'magazine'], true) ? $record['catalog_kind'] : 'book';
-                $issueLabel = !empty($record['issue_label']) ? mb_substr(trim($record['issue_label']), 0, 255) : null;
+                $issueLabel = ! empty($record['issue_label']) ? mb_substr(trim($record['issue_label']), 0, 255) : null;
                 $sharedTitle = $kind !== 'book' ? BookData::where('book_title', $title)->whereHas('bookDetails', fn ($q) => $q->where('catalog_kind', $kind))->first() : null;
                 // Compare serial issues by title and holdings label, not by ISSN alone.
                 $existingBookDetail = $sharedTitle && $issueLabel ? $sharedTitle->bookDetails()->where('catalog_kind', $kind)
                     ->whereHas('periodicalIssue', fn ($q) => $q->where('issue_label', $issueLabel))->first() : null;
-                if ($kind === 'book' && !empty($isbn)) {
+                if ($kind === 'book' && ! empty($isbn)) {
                     $existingBookDetail = BookDetail::where('isbn', $isbn)->where('catalog_kind', 'book')->first();
                 }
 
@@ -551,6 +556,7 @@ class ExtractMarcData
                         ->with('bookData.authors')->get()->first(function ($detail) use ($authorIds) {
                             $ids = $detail->bookData->authors->modelKeys();
                             sort($ids);
+
                             return $ids === $authorIds;
                         });
                 }
@@ -559,6 +565,7 @@ class ExtractMarcData
                     if ($duplicatePolicy === 'skip') {
                         $skippedCount++;
                         DB::commit();
+
                         continue;
                     } elseif ($duplicatePolicy === 'update') {
                         $existingBookDetail = BookDetail::whereKey($existingBookDetail->id)->lockForUpdate()->firstOrFail();
@@ -572,7 +579,7 @@ class ExtractMarcData
 
                         for ($c = 1; $c <= $defaultCopies; $c++) {
                             $accessionNumber = $this->generateUniqueAccessionNumber($accessionPrefix, $currentAccessionNum);
-                            $barcode = 'BC-' . preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
+                            $barcode = 'BC-'.preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
 
                             $book = Book::create([
                                 'book_detail_id' => $existingBookDetail->id,
@@ -585,13 +592,14 @@ class ExtractMarcData
                             ]);
 
                             if ($existingBookDetail->bookData && $existingBookDetail->bookData->language_id) {
-                                \App\Services\AuditTrail::syncRelationship($book, 'languages', [$existingBookDetail->bookData->language_id]);
+                                AuditTrail::syncRelationship($book, 'languages', [$existingBookDetail->bookData->language_id]);
                             }
                         }
 
                         $importedCount++;
                         $createdBookDetailIds[] = $existingBookDetail->id;
                         DB::commit();
+
                         continue;
                     }
                     // 'always_create' falls through to create below
@@ -604,57 +612,39 @@ class ExtractMarcData
 
                 // 2. BookData
                 $pubYear = $this->parseYearInteger($record['year'] ?? null);
-                $rawSubtitle = !empty($record['subtitle']) ? trim($record['subtitle']) : null;
+                $rawSubtitle = ! empty($record['subtitle']) ? trim($record['subtitle']) : null;
                 $subtitle = $rawSubtitle ? mb_substr($rawSubtitle, 0, 255) : null;
-                $rawSeries = !empty($record['series_title']) ? trim($record['series_title']) : null;
+                $rawSeries = ! empty($record['series_title']) ? trim($record['series_title']) : null;
                 $seriesTitle = $rawSeries ? mb_substr($rawSeries, 0, 255) : null;
 
                 // Prepare and sanitize MARC record string (valid UTF-8, no null-byte chars)
-                $marcContent = !empty($record['raw_marc']) ? (string)$record['raw_marc'] : json_encode($record['marc_fields'] ?? [], JSON_UNESCAPED_UNICODE);
-                if (!mb_check_encoding($marcContent, 'UTF-8')) {
+                $marcContent = ! empty($record['raw_marc']) ? (string) $record['raw_marc'] : json_encode($record['marc_fields'] ?? [], JSON_UNESCAPED_UNICODE);
+                if (! mb_check_encoding($marcContent, 'UTF-8')) {
                     $marcContent = mb_convert_encoding($marcContent, 'UTF-8', 'ISO-8859-1');
                 }
                 $marcContent = str_replace("\0", '', $marcContent);
 
-                try {
-                    $bookData = $sharedTitle ?: BookData::create([
-                        'book_title' => $title,
-                        'subtitle' => $subtitle,
-                        'description' => !empty($record['description']) ? trim($record['description']) : null,
-                        'series_title' => $seriesTitle,
-                        'note' => !empty($record['note']) ? trim($record['note']) : null,
-                        'language_id' => $language->id,
-                        'copyright_year' => $pubYear,
-                        'marc_record' => $marcContent,
-                    ]);
-                } catch (\Throwable $bdEx) {
-                    // Fallback if DB table column still has a varchar(255) restriction
-                    if (str_contains($bdEx->getMessage(), '255') || str_contains(strtolower($bdEx->getMessage()), 'truncated')) {
-                        $bookData = BookData::create([
-                            'book_title' => $title,
-                            'subtitle' => $subtitle,
-                            'description' => !empty($record['description']) ? trim($record['description']) : null,
-                            'series_title' => $seriesTitle,
-                            'note' => !empty($record['note']) ? trim($record['note']) : null,
-                            'language_id' => $language->id,
-                            'copyright_year' => $pubYear,
-                            'marc_record' => mb_substr($marcContent, 0, 250),
-                        ]);
-                    } else {
-                        throw $bdEx;
-                    }
-                }
+                $bookData = $sharedTitle ?: BookData::create([
+                    'book_title' => $title,
+                    'subtitle' => $subtitle,
+                    'description' => ! empty($record['description']) ? trim($record['description']) : null,
+                    'series_title' => $seriesTitle,
+                    'note' => ! empty($record['note']) ? trim($record['note']) : null,
+                    'language_id' => $language->id,
+                    'copyright_year' => $pubYear,
+                    'marc_record' => $marcContent,
+                ]);
 
                 // 3. Authors
                 $authorIds = $this->resolveAuthorIds($record);
-                if (!$sharedTitle && !empty($authorIds)) {
-                    \App\Services\AuditTrail::syncRelationship($bookData, 'authors', array_unique($authorIds));
+                if (! $sharedTitle && ! empty($authorIds)) {
+                    AuditTrail::syncRelationship($bookData, 'authors', array_unique($authorIds));
                 }
 
                 // 4. Categories from subjects / dewey
                 $categoryIds = $this->resolveCategoryIds($record);
-                if (!$sharedTitle && !empty($categoryIds)) {
-                    \App\Services\AuditTrail::syncRelationship($bookData, 'categories', array_unique($categoryIds));
+                if (! $sharedTitle && ! empty($categoryIds)) {
+                    AuditTrail::syncRelationship($bookData, 'categories', array_unique($categoryIds));
                 }
 
                 // 5. Publisher
@@ -667,20 +657,20 @@ class ExtractMarcData
 
                 // Parse pages integer
                 $pagesInt = null;
-                if (!empty($record['pages'])) {
+                if (! empty($record['pages'])) {
                     if (preg_match('/(\d+)\s*(p|pages|page)/i', $record['pages'], $pMatch)) {
-                        $pagesInt = (int)$pMatch[1];
+                        $pagesInt = (int) $pMatch[1];
                     } else {
-                        $cleanedPages = (int)preg_replace('/[^0-9]/', '', $record['pages']);
+                        $cleanedPages = (int) preg_replace('/[^0-9]/', '', $record['pages']);
                         $pagesInt = $cleanedPages > 0 ? $cleanedPages : null;
                     }
                 }
 
                 // 7. BookDetail
-                $callNum = !empty($record['call_number']) ? trim($record['call_number']) : ('000 GEN ' . date('Y'));
-                $classification = !empty($record['dewey']) ? trim($record['dewey']) : null;
-                $edition = !empty($record['edition']) ? trim($record['edition']) : null;
-                $issn = !empty($record['issn']) ? trim($record['issn']) : null;
+                $callNum = ! empty($record['call_number']) ? trim($record['call_number']) : ('000 GEN '.date('Y'));
+                $classification = ! empty($record['dewey']) ? trim($record['dewey']) : null;
+                $edition = ! empty($record['edition']) ? trim($record['edition']) : null;
+                $issn = ! empty($record['issn']) ? trim($record['issn']) : null;
 
                 $bookDetail = BookDetail::create([
                     'book_data_id' => $bookData->id,
@@ -717,7 +707,7 @@ class ExtractMarcData
                 for ($c = 1; $c <= $defaultCopies; $c++) {
                     // Safe auto-increment accession number (incremented inside helper)
                     $accessionNumber = $this->generateUniqueAccessionNumber($accessionPrefix, $currentAccessionNum);
-                    $barcode = 'BC-' . preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
+                    $barcode = 'BC-'.preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
 
                     $book = Book::create([
                         'book_detail_id' => $bookDetail->id,
@@ -729,7 +719,7 @@ class ExtractMarcData
                         'date_acquired' => Carbon::now()->toDateString(),
                     ]);
 
-                    \App\Services\AuditTrail::syncRelationship($book, 'languages', [$language->id]);
+                    AuditTrail::syncRelationship($book, 'languages', [$language->id]);
                 }
 
                 DB::commit();
@@ -738,11 +728,8 @@ class ExtractMarcData
             } catch (\Throwable $e) {
                 DB::rollBack();
                 $failedCount++;
-                $errors[] = "Error on '{$record['title']}': " . $e->getMessage();
-                Log::error("ExtractMarcData::importRecords error on record: " . $e->getMessage(), [
-                    'record' => $record['title'] ?? 'unknown',
-                    'trace' => $e->getTraceAsString(),
-                ]);
+                $errors[] = 'A MARC record could not be imported. Review its values and duplicate identifiers.';
+                Log::warning('MARC record import rejected.', ['exception_type' => get_class($e)]);
             }
         }
 
@@ -764,36 +751,36 @@ class ExtractMarcData
         $pubYear = $this->parseYearInteger($record['year'] ?? null);
         $updates = [];
 
-        if (!empty($record['call_number'])) {
+        if (! empty($record['call_number'])) {
             $updates['call_number'] = mb_substr(trim($record['call_number']), 0, 255);
         }
-        if (!empty($record['dewey'])) {
+        if (! empty($record['dewey'])) {
             $updates['classification'] = mb_substr(trim($record['dewey']), 0, 255);
         }
         if ($pubYear > 0) {
             $updates['publication_year'] = $pubYear;
             $updates['copyright_year'] = $pubYear;
         }
-        if (!empty($record['edition'])) {
+        if (! empty($record['edition'])) {
             $updates['edition'] = mb_substr(trim($record['edition']), 0, 255);
         }
 
-        if (!empty($updates)) {
+        if (! empty($updates)) {
             $bookDetail->update($updates);
         }
 
         if ($bookDetail->bookData) {
             $dataUpdates = [];
-            if (!empty($record['subtitle'])) {
+            if (! empty($record['subtitle'])) {
                 $dataUpdates['subtitle'] = mb_substr(trim($record['subtitle']), 0, 255);
             }
-            if (!empty($record['description'])) {
+            if (! empty($record['description'])) {
                 $dataUpdates['description'] = trim($record['description']);
             }
-            if (!empty($record['series_title'])) {
+            if (! empty($record['series_title'])) {
                 $dataUpdates['series_title'] = mb_substr(trim($record['series_title']), 0, 255);
             }
-            if (!empty($dataUpdates)) {
+            if (! empty($dataUpdates)) {
                 $bookDetail->bookData->update($dataUpdates);
             }
         }
@@ -802,43 +789,24 @@ class ExtractMarcData
     /**
      * Ensure the database column book_datas.marc_record is TYPE TEXT.
      */
-    protected function ensureMarcRecordColumnType(): void
-    {
-        static $ensured = false;
-        if ($ensured) {
-            return;
-        }
-
-        try {
-            $driver = DB::connection()->getDriverName();
-            if ($driver === 'pgsql') {
-                DB::statement('ALTER TABLE book_datas ALTER COLUMN marc_record TYPE TEXT');
-            } elseif ($driver === 'mysql') {
-                DB::statement('ALTER TABLE book_datas MODIFY marc_record LONGTEXT NULL');
-            }
-            $ensured = true;
-        } catch (\Throwable $e) {
-            // Log notice and continue - fallback in create BookData will handle 255-char limit if DDL not permitted
-            Log::info('ExtractMarcData::ensureMarcRecordColumnType note: ' . $e->getMessage());
-        }
-    }
 
     /**
      * Parse valid 4-digit publication / copyright year.
      */
     protected function parseYearInteger(mixed $rawYear): int
     {
-        if (!empty($rawYear)) {
-            $str = (string)$rawYear;
+        if (! empty($rawYear)) {
+            $str = (string) $rawYear;
             if (preg_match('/\b(1[5-9]\d{2}|20\d{2}|2100)\b/', $str, $yMatch)) {
-                return (int)$yMatch[1];
+                return (int) $yMatch[1];
             }
-            $cleaned = (int)preg_replace('/[^0-9]/', '', $str);
+            $cleaned = (int) preg_replace('/[^0-9]/', '', $str);
             if ($cleaned >= 1000 && $cleaned <= 2100) {
                 return $cleaned;
             }
         }
-        return (int)date('Y');
+
+        return (int) date('Y');
     }
 
     /**
@@ -847,8 +815,8 @@ class ExtractMarcData
     protected function generateUniqueAccessionNumber(string $prefix, int &$startNum): string
     {
         do {
-            $accessionNumber = $prefix . str_pad((string)$startNum, 4, '0', STR_PAD_LEFT);
-            $barcode = 'BC-' . preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
+            $accessionNumber = $prefix.str_pad((string) $startNum, 4, '0', STR_PAD_LEFT);
+            $barcode = 'BC-'.preg_replace('/[^a-zA-Z0-9]/', '', $accessionNumber);
             $startNum++;
             $exists = Book::where('accession_number', $accessionNumber)->exists()
                    || Book::where('code', $barcode)->exists();
@@ -865,7 +833,7 @@ class ExtractMarcData
         $authorIds = [];
         $authorList = $record['author_list'] ?? [];
 
-        if (empty($authorList) && !empty($record['authors'])) {
+        if (empty($authorList) && ! empty($record['authors'])) {
             // Split comma-separated authors
             $rawAuthors = explode(';', $record['authors']);
             if (count($rawAuthors) === 1) {
@@ -875,7 +843,7 @@ class ExtractMarcData
         }
 
         foreach ($authorList as $authorRaw) {
-            $authorName = trim((string)$authorRaw);
+            $authorName = trim((string) $authorRaw);
             if (empty($authorName) || $authorName === 'Unknown Author') {
                 continue;
             }
@@ -883,7 +851,7 @@ class ExtractMarcData
             // Clean dates and roles (e.g. "Cormen, Thomas H., 1956- author.")
             $authorName = preg_replace('/\b\d{4}-\d{0,4}\b/', '', $authorName);
             $authorName = preg_replace('/,\s*(author|editor|illustrator|translator|jr|sr)\b/i', '', $authorName);
-            $authorName = trim($authorName, " ,.;[]");
+            $authorName = trim($authorName, ' ,.;[]');
 
             if (empty($authorName)) {
                 continue;
@@ -911,7 +879,7 @@ class ExtractMarcData
                 ->where('last_name', $safeLast)
                 ->first();
 
-            if (!$author) {
+            if (! $author) {
                 $author = Author::create([
                     'first_name' => $safeFirst,
                     'last_name' => $safeLast,
@@ -951,7 +919,7 @@ class ExtractMarcData
         }
 
         // If no categories from subjects, use Dewey major division
-        if (empty($categoryIds) && !empty($record['dewey'])) {
+        if (empty($categoryIds) && ! empty($record['dewey'])) {
             $deweyPrefix = substr(trim($record['dewey']), 0, 3);
             $generalName = $this->getDeweyDivisionName($deweyPrefix);
             if ($generalName) {
@@ -972,7 +940,8 @@ class ExtractMarcData
      */
     protected function getDeweyDivisionName(string $class): ?string
     {
-        $num = (int)$class;
+        $num = (int) $class;
+
         return match (true) {
             $num >= 0 && $num < 100 => 'Computer Science, Information & Generalities',
             $num >= 100 && $num < 200 => 'Philosophy & Psychology',
@@ -996,12 +965,12 @@ class ExtractMarcData
         $f001 = $record->getField('001');
         if ($f001) {
             $val = trim($f001->getData());
-            if (!empty($val)) {
+            if (! empty($val)) {
                 return $val;
             }
         }
 
-        return 'PGPC-MRC-' . str_pad((string)(1040 + $index), 6, '0', STR_PAD_LEFT);
+        return 'PGPC-MRC-'.str_pad((string) (1040 + $index), 6, '0', STR_PAD_LEFT);
     }
 
     /**
@@ -1010,7 +979,7 @@ class ExtractMarcData
     protected function extractTitle(Record $record): array
     {
         $f245 = $record->getField('245');
-        if (!$f245) {
+        if (! $f245) {
             return [
                 'title' => '',
                 'subtitle' => null,
@@ -1023,16 +992,16 @@ class ExtractMarcData
         $c = $f245->getSubfield('c');
 
         $title = $a ? trim($a->getData()) : '';
-        $title = rtrim($title, " /:;,");
+        $title = rtrim($title, ' /:;,');
 
         $subtitle = $b ? trim($b->getData()) : null;
         if ($subtitle) {
-            $subtitle = rtrim($subtitle, " /:;,");
+            $subtitle = rtrim($subtitle, ' /:;,');
         }
 
         $responsibility = $c ? trim($c->getData()) : null;
         if ($responsibility) {
-            $responsibility = rtrim($responsibility, " .;");
+            $responsibility = rtrim($responsibility, ' .;');
         }
 
         return [
@@ -1055,18 +1024,18 @@ class ExtractMarcData
         if ($f100) {
             $subA = $f100->getSubfield('a');
             if ($subA) {
-                $primary = trim(rtrim($subA->getData(), " ,;"));
+                $primary = trim(rtrim($subA->getData(), ' ,;'));
                 $authorList[] = $primary;
             }
         }
 
         // Main Entry Corporate (110) if no personal author
-        if (!$primary) {
+        if (! $primary) {
             $f110 = $record->getField('110');
             if ($f110) {
                 $subA = $f110->getSubfield('a');
                 if ($subA) {
-                    $primary = trim(rtrim($subA->getData(), " ,;"));
+                    $primary = trim(rtrim($subA->getData(), ' ,;'));
                     $authorList[] = $primary;
                 }
             }
@@ -1077,22 +1046,22 @@ class ExtractMarcData
         foreach ($f700s as $f700) {
             $subA = $f700->getSubfield('a');
             if ($subA) {
-                $secondary = trim(rtrim($subA->getData(), " ,;"));
-                if (!in_array($secondary, $authorList)) {
+                $secondary = trim(rtrim($subA->getData(), ' ,;'));
+                if (! in_array($secondary, $authorList)) {
                     $authorList[] = $secondary;
                 }
             }
         }
 
         // Fallback to statement of responsibility if still empty
-        if (empty($authorList) && !empty($responsibility)) {
+        if (empty($authorList) && ! empty($responsibility)) {
             $cleaned = preg_replace('/^(by|written by|edited by)\s+/i', '', $responsibility);
             $primary = $cleaned;
             $authorList[] = $cleaned;
         }
 
         return [
-            'primary_author' => $primary ?: (!empty($authorList) ? $authorList[0] : null),
+            'primary_author' => $primary ?: (! empty($authorList) ? $authorList[0] : null),
             'authors' => implode(', ', $authorList),
             'author_list' => $authorList,
         ];
@@ -1133,6 +1102,7 @@ class ExtractMarcData
                 }
             }
         }
+
         return null;
     }
 
@@ -1148,6 +1118,7 @@ class ExtractMarcData
                 return trim($subA->getData());
             }
         }
+
         return null;
     }
 
@@ -1163,7 +1134,7 @@ class ExtractMarcData
             foreach ($f090->getSubfields() as $sf) {
                 $parts[] = trim($sf->getData());
             }
-            if (!empty($parts)) {
+            if (! empty($parts)) {
                 return implode(' ', $parts);
             }
         }
@@ -1175,7 +1146,7 @@ class ExtractMarcData
             foreach ($f050->getSubfields() as $sf) {
                 $parts[] = trim($sf->getData());
             }
-            if (!empty($parts)) {
+            if (! empty($parts)) {
                 return implode(' ', $parts);
             }
         }
@@ -1184,12 +1155,12 @@ class ExtractMarcData
         $deweyNum = $dewey ?: '000';
         $authorCut = 'GEN';
 
-        if (!empty($author)) {
+        if (! empty($author)) {
             $cleanAuthor = preg_replace('/[^a-zA-Z]/', '', $author);
             if (strlen($cleanAuthor) >= 3) {
                 $authorCut = strtoupper(substr($cleanAuthor, 0, 3));
             }
-        } elseif (!empty($title)) {
+        } elseif (! empty($title)) {
             $cleanTitle = preg_replace('/^(the|a|an)\s+/i', '', $title);
             $cleanTitle = preg_replace('/[^a-zA-Z]/', '', $cleanTitle);
             if (strlen($cleanTitle) >= 3) {
@@ -1216,12 +1187,12 @@ class ExtractMarcData
         if ($f) {
             $b = $f->getSubfield('b');
             if ($b) {
-                $publisher = trim(rtrim($b->getData(), " ,;:[]"));
+                $publisher = trim(rtrim($b->getData(), ' ,;:[]'));
             }
 
             $a = $f->getSubfield('a');
             if ($a) {
-                $place = trim(rtrim($a->getData(), " ,;:[]"));
+                $place = trim(rtrim($a->getData(), ' ,;:[]'));
             }
 
             $c = $f->getSubfield('c');
@@ -1233,7 +1204,7 @@ class ExtractMarcData
             }
         }
 
-        if (!$year) {
+        if (! $year) {
             $year = $this->extractYearFromRecord($record);
         }
 
@@ -1259,6 +1230,7 @@ class ExtractMarcData
                 }
             }
         }
+
         return null;
     }
 
@@ -1271,9 +1243,10 @@ class ExtractMarcData
         if ($f250) {
             $a = $f250->getSubfield('a');
             if ($a) {
-                return trim(rtrim($a->getData(), " ."));
+                return trim(rtrim($a->getData(), ' .'));
             }
         }
+
         return null;
     }
 
@@ -1288,10 +1261,11 @@ class ExtractMarcData
             foreach ($f300->getSubfields() as $sf) {
                 $parts[] = trim($sf->getData());
             }
-            if (!empty($parts)) {
+            if (! empty($parts)) {
                 return implode(' : ', $parts);
             }
         }
+
         return null;
     }
 
@@ -1306,8 +1280,8 @@ class ExtractMarcData
             foreach ($record->getFields($tag) as $f) {
                 $a = $f->getSubfield('a');
                 if ($a) {
-                    $text = trim(rtrim($a->getData(), " ."));
-                    if (!empty($text) && !in_array($text, $subjects)) {
+                    $text = trim(rtrim($a->getData(), ' .'));
+                    if (! empty($text) && ! in_array($text, $subjects)) {
                         $subjects[] = $text;
                     }
                 }
@@ -1358,9 +1332,10 @@ class ExtractMarcData
         if ($f) {
             $a = $f->getSubfield('a');
             if ($a) {
-                return trim(rtrim($a->getData(), " .;"));
+                return trim(rtrim($a->getData(), ' .;'));
             }
         }
+
         return null;
     }
 
@@ -1376,6 +1351,7 @@ class ExtractMarcData
                 return trim($a->getData());
             }
         }
+
         return null;
     }
 
@@ -1391,6 +1367,7 @@ class ExtractMarcData
                 return trim($a->getData());
             }
         }
+
         return null;
     }
 
@@ -1401,13 +1378,13 @@ class ExtractMarcData
     {
         $fields = [];
         $wrapped = $record->getRecord();
-        if (!$wrapped) {
+        if (! $wrapped) {
             return $fields;
         }
 
         // Leader
         $leader = $wrapped->getLeader();
-        if (!empty($leader)) {
+        if (! empty($leader)) {
             $fields[] = [
                 'tag' => 'LDR',
                 'ind1' => '',
@@ -1423,7 +1400,7 @@ class ExtractMarcData
 
             $isControl = method_exists($field, 'isControlField')
                 ? $field->isControlField()
-                : (($field instanceof File_MARC_Control_Field) || !method_exists($field, 'getSubfields') || ($tag < '010' && is_numeric($tag)));
+                : (($field instanceof File_MARC_Control_Field) || ! method_exists($field, 'getSubfields') || ($tag < '010' && is_numeric($tag)));
 
             if ($isControl) {
                 $fields[] = [
@@ -1442,7 +1419,7 @@ class ExtractMarcData
                     foreach ($field->getSubfields() as $sf) {
                         $code = method_exists($sf, 'getCode') ? $sf->getCode() : '';
                         $data = method_exists($sf, 'getData') ? $sf->getData() : '';
-                        $subfieldStr .= '$' . $code . ' ' . $data . ' ';
+                        $subfieldStr .= '$'.$code.' '.$data.' ';
                     }
                 }
 

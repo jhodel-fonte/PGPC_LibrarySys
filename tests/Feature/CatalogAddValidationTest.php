@@ -6,6 +6,7 @@ use App\Livewire\Forms\AddBookForm;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class CatalogAddValidationTest extends TestCase
@@ -13,12 +14,17 @@ class CatalogAddValidationTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Schema::create('books', function (Blueprint $t) { $t->id(); $t->string('accession_number'); $t->string('code')->nullable(); });
+        $this->actingAs(StaffActor::make());
+        Schema::create('books', function (Blueprint $t) {
+            $t->id();
+            $t->string('accession_number');
+            $t->string('code')->nullable();
+        });
     }
 
     public function test_periodical_requires_an_issue_identifier(): void
     {
-        $form = new AddBookForm();
+        $form = new AddBookForm;
         $form->catalogKind = 'journal';
         $form->bookTitle = 'Journal';
         $form->accessionNumber = 'ISSUE-1';
@@ -32,7 +38,7 @@ class CatalogAddValidationTest extends TestCase
 
     public function test_hidden_fields_are_excluded_from_equipment_validation(): void
     {
-        $form = new AddBookForm();
+        $form = new AddBookForm;
         $form->catalogKind = 'equipment';
         $form->bookTitle = 'Calculator';
         $form->accessionNumber = 'ITEM-1';
@@ -41,12 +47,12 @@ class CatalogAddValidationTest extends TestCase
         $form->authorId = 999;
         $form->save();
         // The deliberately incomplete schema triggers the generic save error after validation.
-        $this->assertSame('A database error occurred while saving the book. Please try again.', $form->errorMessage);
+        $this->assertSame('The catalog item could not be saved. Please try again or contact the system administrator.', $form->errorMessage);
     }
 
     public function test_invalid_status_is_rejected(): void
     {
-        $form = new AddBookForm();
+        $form = new AddBookForm;
         $form->catalogKind = 'equipment';
         $form->bookTitle = 'Calculator';
         $form->accessionNumber = 'ITEM-1';

@@ -2,51 +2,68 @@
 
 namespace App\Livewire\Pages\Dashboard;
 
-use Livewire\Component;
+use App\Models\Book;
+use App\Models\Student;
+use App\Queries\CirculationLookupQuery;
+use App\Services\EmployeeRoleService;
+use App\Services\FineService;
+use App\Services\LostBookService;
+use App\Services\ReservationWaitlistService;
+use Carbon\Carbon;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\On;
-use App\Models\Student;
-use App\Models\Book;
-use App\Models\BookDetail;
-use App\Models\BorrowingTransaction;
-use Carbon\Carbon;
+use Livewire\Component;
 
 #[Layout('livewire.layouts.admin', ['title' => 'Circulation Desk', 'subpage' => 'Return Items', 'activepageRoute' => 'admin.circulation-desk.index'])]
 class CheckInBook extends Component
 {
     public $scannedMember = null;
+
     public $borrowedBooks = [];
+
     public $returnedBooks = [];
+
     public $lastReturnedBook = null;
+
     public $errorMessage = '';
+
     public array $lostNotes = [];
+
     public array $resolutionNotes = [];
+
     public array $recoveredConditions = [];
+
     public ?int $lostModalLoanId = null;
+
     public string $lostModalMode = '';
+
     public string $lostModalError = '';
+
     public $showConfirmChangeMember = false;
+
     public $pendingStudentId = null;
+
     public $pendingStudentName = '';
+
     public $stats = [
         'total' => 0,
         'returned' => 0,
         'remaining' => 0,
         'overdue' => 0,
         'total_fine' => 0.00,
-        'return_date' => ''
+        'return_date' => '',
     ];
 
     public function mount()
     {
-        \App\Services\EmployeeRoleService::authorizeReturn('Unauthorized action. You do not have permission to process item returns.');
+        EmployeeRoleService::authorizeReturn('Unauthorized action. You do not have permission to process item returns.');
 
         $this->updateStats();
 
         $loanId = request()->query('loan');
         if ($loanId !== null) {
             $loan = is_scalar($loanId) && ctype_digit((string) $loanId)
-                ? BorrowingTransaction::with(['student.libraryStatus', 'student.account'])->whereNull('return_date')->find((int) $loanId)
+                ? $this->readQuery()->activeLoan((int) $loanId)
                 : null;
             if ($loan?->student && $loan->student->account) {
                 $this->loadMember($loan->student);
@@ -66,7 +83,7 @@ class CheckInBook extends Component
 
     protected function normalizeCode($code): string
     {
-        if (!is_string($code) && !is_numeric($code)) {
+        if (! is_string($code) && ! is_numeric($code)) {
             return '';
         }
 
@@ -101,7 +118,7 @@ class CheckInBook extends Component
             $path = parse_url($code, PHP_URL_PATH);
             if ($path) {
                 $segments = array_values(array_filter(explode('/', trim($path, '/'))));
-                if (!empty($segments)) {
+                if (! empty($segments)) {
                     $code = end($segments);
                 }
             }
@@ -115,140 +132,12 @@ class CheckInBook extends Component
 
     protected function findStudent(string $code): ?Student
     {
-        if (empty($code)) return null;
-
-        $lowerCode = strtolower($code);
-        $cleanAlnum = preg_replace('/[^a-zA-Z0-9]/', '', $code);
-
-        // 1. Direct match or case-insensitive on school_id_number
-        $student = Student::with(['libraryStatus', 'account'])
-            ->whereNull('deleted_at')
-            ->whereHas('account', fn ($q) => $q->whereNull('deleted_at'))
-            ->where(function ($q) use ($code, $lowerCode, $cleanAlnum) {
-                $q->where('school_id_number', $code)
-                  ->orWhereRaw('LOWER(school_id_number) = ?', [$lowerCode]);
-
-                if (!empty($cleanAlnum)) {
-                    $q->orWhereRaw("LOWER(REPLACE(REPLACE(school_id_number, '-', ''), ' ', '')) = ?", [strtolower($cleanAlnum)]);
-                }
-            })
-            ->first();
-
-        if ($student) {
-            return $student;
-        }
-
-        // 2. Primary key ID match (if numeric)
-        if (is_numeric($code)) {
-            $student = Student::with(['libraryStatus', 'account'])
-                ->whereNull('deleted_at')
-                ->whereHas('account', fn ($q) => $q->whereNull('deleted_at'))
-                ->find((int) $code);
-            if ($student) {
-                return $student;
-            }
-        }
-
-        // 3. Match via linked Account (username or email)
-        $student = Student::with(['libraryStatus', 'account'])
-            ->whereNull('deleted_at')
-            ->whereHas('account', function ($q) use ($code, $lowerCode) {
-                $q->whereNull('deleted_at')
-                  ->where(function ($sub) use ($code, $lowerCode) {
-                      $sub->where('username', $code)
-                          ->orWhereRaw('LOWER(username) = ?', [$lowerCode])
-                          ->orWhereRaw('LOWER(email) = ?', [$lowerCode]);
-                  });
-            })
-            ->first();
-
-        return $student;
+        return $this->readQuery()->student($code);
     }
 
     protected function findBook(string $code, array $preferredBookIds = []): ?Book
     {
-        if (empty($code)) return null;
-
-        $lowerCode = strtolower($code);
-        $cleanAlnum = preg_replace('/[^a-zA-Z0-9]/', '', $code);
-
-        $query = Book::withTrashed()->with([
-            'bookDetail' => fn ($q) => $q->withTrashed(),
-            'bookDetail.bookData.authors',
-            'bookDetail.bookData.categories',
-            'condition'
-        ]);
-
-        // 1. Match by accession_number or code column
-        $book = (clone $query)->where(function ($q) use ($code, $lowerCode, $cleanAlnum) {
-            $q->where('accession_number', $code)
-              ->orWhere('code', $code)
-              ->orWhereRaw('LOWER(accession_number) = ?', [$lowerCode])
-              ->orWhereRaw('LOWER(code) = ?', [$lowerCode]);
-
-            if (!empty($cleanAlnum)) {
-                $q->orWhereRaw("LOWER(REPLACE(REPLACE(accession_number, '-', ''), ' ', '')) = ?", [strtolower($cleanAlnum)])
-                  ->orWhereRaw("LOWER(REPLACE(REPLACE(code, '-', ''), ' ', '')) = ?", [strtolower($cleanAlnum)]);
-            }
-        })->first();
-
-        if ($book) {
-            return $book;
-        }
-
-        // 2. Match by direct physical copy primary key ID (if numeric)
-        if (is_numeric($code)) {
-            $book = (clone $query)->find((int) $code);
-            if ($book) {
-                return $book;
-            }
-        }
-
-        // 3. Match by ISBN (barcode on physical book)
-        $cleanIsbn = preg_replace('/[^0-9X]/i', '', $code);
-        if (strlen($cleanIsbn) >= 8) {
-            $bookDetail = BookDetail::withTrashed()->whereRaw("LOWER(REPLACE(REPLACE(isbn, '-', ''), ' ', '')) = ?", [strtolower($cleanIsbn)])
-                ->orWhereRaw("LOWER(isbn) = ?", [$lowerCode])
-                ->first();
-
-            if ($bookDetail) {
-                // If preferred book IDs provided (e.g. books currently checked out by student), match one of those first
-                if (!empty($preferredBookIds)) {
-                    $preferred = (clone $query)->where('book_detail_id', $bookDetail->id)
-                        ->whereIn('id', $preferredBookIds)
-                        ->first();
-                    if ($preferred) {
-                        return $preferred;
-                    }
-                }
-
-                // Check for borrowed or existing copy
-                $copy = (clone $query)->where('book_detail_id', $bookDetail->id)->first();
-                if ($copy) {
-                    return $copy;
-                }
-            }
-        }
-
-        // 4. Match by Call Number
-        $bookDetail = BookDetail::withTrashed()->whereRaw('LOWER(call_number) = ?', [$lowerCode])->first();
-        if ($bookDetail) {
-            if (!empty($preferredBookIds)) {
-                $preferred = (clone $query)->where('book_detail_id', $bookDetail->id)
-                    ->whereIn('id', $preferredBookIds)
-                    ->first();
-                if ($preferred) {
-                    return $preferred;
-                }
-            }
-
-            $copy = (clone $query)->where('book_detail_id', $bookDetail->id)->first();
-            if ($copy) {
-                return $copy;
-            }
-        }
-
-        return null;
+        return $this->readQuery()->returnCopy($code, $preferredBookIds);
     }
 
     #[On('search-code')]
@@ -257,21 +146,25 @@ class CheckInBook extends Component
         $this->errorMessage = ''; // Clear previous error
 
         $code = $this->normalizeCode($code);
-        if (empty($code)) return;
+        if (empty($code)) {
+            return;
+        }
 
         // 1. Check if the code matches a member ID (Student table)
         $student = $this->findStudent($code);
 
         if ($student) {
-            if ($this->scannedMember && !empty($this->returnedBooks) && $this->scannedMember['id'] !== $student->id) {
+            if ($this->scannedMember && ! empty($this->returnedBooks) && $this->scannedMember['id'] !== $student->id) {
                 $this->pendingStudentId = $student->id;
-                $this->pendingStudentName = trim($student->first_name . ' ' . ($student->middle_name ? $student->middle_name . ' ' : '') . $student->last_name);
+                $this->pendingStudentName = trim($student->first_name.' '.($student->middle_name ? $student->middle_name.' ' : '').$student->last_name);
                 $this->showConfirmChangeMember = true;
                 $this->dispatch('clear-search-input');
+
                 return;
             }
             $this->loadMember($student);
             $this->dispatch('clear-search-input');
+
             return;
         }
 
@@ -283,20 +176,24 @@ class CheckInBook extends Component
             $normalized = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $code));
             $copyCodes = array_filter([$book->accession_number, $book->code]);
             if ($book->status === 'lost' && collect($copyCodes)->contains(fn ($value) => strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $value)) === $normalized)) {
-                $loan = BorrowingTransaction::with('student')->where('book_id', $book->id)->whereNotNull('lost_at')->whereNull('return_date')->latest('id')->first();
+                $loan = $this->readQuery()->lostLoanForCopy($book->id);
                 if (! $loan || ! $loan->student) {
                     $this->errorMessage = 'No recoverable lost-book case was found for this copy.';
                 } elseif ($this->scannedMember && $this->scannedMember['id'] !== $loan->school_id) {
                     $this->errorMessage = 'This lost copy belongs to another student. Change student before recording recovery.';
                 } else {
-                    if (! $this->scannedMember) $this->loadMember($loan->student);
+                    if (! $this->scannedMember) {
+                        $this->loadMember($loan->student);
+                    }
                     $this->openLostCase($loan->id, true);
                 }
                 $this->dispatch('clear-search-input');
+
                 return;
             }
             $this->processBookReturn($book);
             $this->dispatch('clear-search-input');
+
             return;
         }
 
@@ -304,11 +201,11 @@ class CheckInBook extends Component
         // we still display their information on the side card as "Unregistered Member"
         $isMemberFormat = false;
         $config = $this->getQrConfig();
-        if (!empty($config['accepted_formats'])) {
+        if (! empty($config['accepted_formats'])) {
             $memberConf = $config['accepted_formats']['member'] ?? [];
-            if (!empty($memberConf['patterns'])) {
+            if (! empty($memberConf['patterns'])) {
                 foreach ($memberConf['patterns'] as $pattern) {
-                    if (@preg_match('/' . str_replace('/', '\/', $pattern) . '/i', $code)) {
+                    if (@preg_match('/'.str_replace('/', '\/', $pattern).'/i', $code)) {
                         $isMemberFormat = true;
                         break;
                     }
@@ -319,11 +216,12 @@ class CheckInBook extends Component
         }
 
         if ($isMemberFormat) {
-            if ($this->scannedMember && !empty($this->returnedBooks)) {
+            if ($this->scannedMember && ! empty($this->returnedBooks)) {
                 $this->pendingStudentId = 'unregistered';
                 $this->pendingStudentName = "Unregistered Member ($code)";
                 $this->showConfirmChangeMember = true;
                 $this->dispatch('clear-search-input');
+
                 return;
             }
             $this->scannedMember = [
@@ -331,17 +229,18 @@ class CheckInBook extends Component
                 'name' => 'Unregistered Member',
                 'school_id' => $code,
                 'course' => 'Not Registered',
-                'status' => 'Inactive'
+                'status' => 'Inactive',
             ];
             $this->borrowedBooks = [];
             $this->updateStats();
             $this->errorMessage = 'This member ID is not registered in the database.';
             $this->dispatch('clear-search-input');
+
             return;
         }
 
         // Set standard error message for unrecognized inputs
-        $this->errorMessage = 'No student profile or borrowed book found matching code: "' . $code . '"';
+        $this->errorMessage = 'No student profile or borrowed book found matching code: "'.$code.'"';
         $this->dispatch('clear-search-input');
     }
 
@@ -350,24 +249,15 @@ class CheckInBook extends Component
         $this->errorMessage = '';
         $this->scannedMember = [
             'id' => $student->id,
-            'name' => trim($student->first_name . ' ' . ($student->middle_name ? $student->middle_name . ' ' : '') . $student->last_name),
+            'name' => trim($student->first_name.' '.($student->middle_name ? $student->middle_name.' ' : '').$student->last_name),
             'school_id' => $student->school_id_number,
-            'course' => trim(($student->program ?? '') . ' - ' . ($student->year_level ?? '')),
+            'course' => trim(($student->program ?? '').' - '.($student->year_level ?? '')),
             'status' => $student->libraryStatus ? $student->libraryStatus->status : 'Active',
             'reservations_blocked' => (bool) $student->account?->reservations_blocked,
         ];
 
         // Fetch their currently borrowed books (not yet returned)
-        $transactions = BorrowingTransaction::with([
-                'book' => fn ($q) => $q->withTrashed(),
-                'book.bookDetail' => fn ($q) => $q->withTrashed(),
-                'book.bookDetail.bookData',
-                'book.bookDetail.bookData.authors',
-                'book.bookDetail.bookData.categories',
-            ])
-            ->where('school_id', $student->id)
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->get();
+        $transactions = $this->readQuery()->activeLoans($student->id);
 
         $this->borrowedBooks = $transactions->map(function ($t) {
             $book = $t->book;
@@ -375,8 +265,8 @@ class CheckInBook extends Component
             $data = $detail ? $detail->bookData : null;
             $authorName = 'Unknown Author';
             if ($data && $data->authors->isNotEmpty()) {
-                $authorName = $data->authors->map(function($a) {
-                    return trim($a->first_name . ' ' . $a->last_name);
+                $authorName = $data->authors->map(function ($a) {
+                    return trim($a->first_name.' '.$a->last_name);
                 })->implode(', ');
             }
 
@@ -392,7 +282,7 @@ class CheckInBook extends Component
             $overdueDays = 0;
             if ($t->due_date && Carbon::now()->isAfter($t->due_date)) {
                 $isOverdue = true;
-                $overdueDays = app(\App\Services\FineService::class)->overdueDays($t->due_date);
+                $overdueDays = app(FineService::class)->overdueDays($t->due_date);
             }
 
             return [
@@ -423,7 +313,9 @@ class CheckInBook extends Component
     {
         $this->errorMessage = '';
         $accession = $this->normalizeCode($accession ?? '');
-        if (empty($accession) || $accession === 'N/A') return;
+        if (empty($accession) || $accession === 'N/A') {
+            return;
+        }
 
         $borrowedIds = array_filter(array_column($this->borrowedBooks, 'book_id'));
         $book = $this->findBook($accession, $borrowedIds);
@@ -431,7 +323,7 @@ class CheckInBook extends Component
         if ($book) {
             $this->processBookReturn($book);
         } else {
-            $this->errorMessage = 'Item with code/accession "' . $accession . '" could not be found.';
+            $this->errorMessage = 'Item with code/accession "'.$accession.'" could not be found.';
         }
     }
 
@@ -440,11 +332,13 @@ class CheckInBook extends Component
     {
         $this->errorMessage = '';
         $accession = trim($accession ?? '');
-        if (empty($accession) || $accession === 'N/A') return;
+        if (empty($accession) || $accession === 'N/A') {
+            return;
+        }
 
         $item = collect($this->borrowedBooks)->firstWhere('accession', $accession);
         if ($item) {
-            $isPendingReturn = !empty($item['book_id']) ? in_array($item['book_id'], $this->returnedBooks) : false;
+            $isPendingReturn = ! empty($item['book_id']) ? in_array($item['book_id'], $this->returnedBooks) : false;
 
             $this->lastReturnedBook = [
                 'book_id' => $item['book_id'],
@@ -469,36 +363,29 @@ class CheckInBook extends Component
 
         // Check if book is already in the pending returned books list
         if (in_array($book->id, $this->returnedBooks)) {
-            $this->errorMessage = 'Item "' . $book->accession_number . '" is already scanned for return.';
+            $this->errorMessage = 'Item "'.$book->accession_number.'" is already scanned for return.';
+
             return;
         }
 
         // Find active borrow transaction for this book copy (globally, so return works regardless of who is loaded)
-        $transaction = BorrowingTransaction::with([
-                'student',
-                'book' => fn ($q) => $q->withTrashed(),
-                'book.bookDetail' => fn ($q) => $q->withTrashed(),
-                'book.bookDetail.bookData',
-                'book.bookDetail.bookData.authors',
-                'book.bookDetail.bookData.categories',
-            ])
-            ->where('book_id', $book->id)
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->first();
+        $transaction = $this->readQuery()->activeLoanForCopy($book->id);
 
-        if (!$transaction) {
-            $this->errorMessage = 'Item "' . $book->accession_number . '" is not currently marked as borrowed.';
+        if (! $transaction) {
+            $this->errorMessage = 'Item "'.$book->accession_number.'" is not currently marked as borrowed.';
+
             return;
         }
 
         // Auto load/switch member to the student who borrowed this book
-        if (!$this->scannedMember) {
+        if (! $this->scannedMember) {
             if ($transaction->student) {
                 $this->returnedBooks = []; // Reset queue for new student session
                 $this->loadMember($transaction->student);
             }
-        } else if ($this->scannedMember['id'] !== $transaction->school_id) {
+        } elseif ($this->scannedMember['id'] !== $transaction->school_id) {
             $this->errorMessage = 'This item was borrowed by another student.';
+
             return;
         }
 
@@ -510,8 +397,8 @@ class CheckInBook extends Component
         $data = $detail ? $detail->bookData : null;
         $authorName = 'Unknown Author';
         if ($data && $data->authors->isNotEmpty()) {
-            $authorName = $data->authors->map(function($a) {
-                return trim($a->first_name . ' ' . $a->last_name);
+            $authorName = $data->authors->map(function ($a) {
+                return trim($a->first_name.' '.$a->last_name);
             })->implode(', ');
         }
 
@@ -536,7 +423,7 @@ class CheckInBook extends Component
         ];
 
         // Re-load the member to update their borrowed books list
-        $studentModel = Student::find($this->scannedMember['id']);
+        $studentModel = $this->readQuery()->studentById($this->scannedMember['id']);
         if ($studentModel) {
             $this->loadMember($studentModel);
         }
@@ -549,7 +436,9 @@ class CheckInBook extends Component
     {
         $this->errorMessage = '';
         $targetAccession = $this->normalizeCode($accession ?? $accessionNumber ?? '');
-        if (empty($targetAccession)) return;
+        if (empty($targetAccession)) {
+            return;
+        }
 
         $book = $this->findBook($targetAccession);
         if ($book) {
@@ -562,8 +451,8 @@ class CheckInBook extends Component
             $this->returnedBooks = array_values(array_diff($this->returnedBooks, [$book->id]));
 
             // Re-load member
-            if ($this->scannedMember && !empty($this->scannedMember['id'])) {
-                $studentModel = Student::find($this->scannedMember['id']);
+            if ($this->scannedMember && ! empty($this->scannedMember['id'])) {
+                $studentModel = $this->readQuery()->studentById($this->scannedMember['id']);
                 if ($studentModel) {
                     $this->loadMember($studentModel);
                 }
@@ -573,32 +462,30 @@ class CheckInBook extends Component
 
     public function reviewReturn()
     {
-        \App\Services\EmployeeRoleService::authorizeReturn('Unauthorized action. You do not have permission to process item returns.');
-        if (!$this->scannedMember || empty($this->returnedBooks)) {
+        EmployeeRoleService::authorizeReturn('Unauthorized action. You do not have permission to process item returns.');
+        if (! $this->scannedMember || empty($this->returnedBooks)) {
             return;
         }
 
         // Get the transaction IDs corresponding to the book IDs in our returnedBooks queue
-        $transactionIds = BorrowingTransaction::whereIn('book_id', $this->returnedBooks)
-            ->where('school_id', $this->scannedMember['id'])
-            ->whereNull('return_date')->whereNull('lost_at')
-            ->pluck('id')
-            ->toArray();
+        $transactionIds = $this->readQuery()->returnTransactionIds($this->returnedBooks, $this->scannedMember['id']);
 
         if (count($transactionIds) !== count(array_unique($this->returnedBooks))) {
             $this->errorMessage = 'Some selected items are no longer borrowed by this student. Refresh the student record and scan them again.';
+
             return;
         }
 
         // Save session data
         session([
             'confirm_return_student_id' => $this->scannedMember['id'],
-            'confirm_return_transaction_ids' => $transactionIds
+            'confirm_return_transaction_ids' => $transactionIds,
         ]);
 
         // Redirect to confirm return page
-        $prefix = \App\Services\EmployeeRoleService::getRoutePrefix();
-        return $this->redirect(route($prefix . 'circulation-desk.return.confirm'), navigate: true);
+        $prefix = EmployeeRoleService::getRoutePrefix();
+
+        return $this->redirect(route($prefix.'circulation-desk.return.confirm'), navigate: true);
     }
 
     public function clearMember()
@@ -613,15 +500,16 @@ class CheckInBook extends Component
 
     public function updateStats()
     {
-        if (!$this->scannedMember) {
+        if (! $this->scannedMember) {
             $this->stats = [
                 'total' => 0,
                 'returned' => 0,
                 'remaining' => 0,
                 'overdue' => 0,
                 'total_fine' => 0.00,
-                'return_date' => Carbon::now()->format('M d, Y')
+                'return_date' => Carbon::now()->format('M d, Y'),
             ];
+
             return;
         }
 
@@ -633,26 +521,20 @@ class CheckInBook extends Component
 
         if ($studentId) {
             // Count active borrowed books in database (which includes the ones in returnedBooks queue)
-            $totalBorrowed = BorrowingTransaction::where('school_id', $studentId)
-                ->whereNull('return_date')->whereNull('lost_at')
-                ->count();
+            $totalBorrowed = $this->readQuery()->activeLoanCount($studentId);
 
             // Get overdue transactions in database
-            $overdueTransactions = BorrowingTransaction::where('school_id', $studentId)
-                ->whereNull('return_date')->whereNull('lost_at')
-                ->where('due_date', '<', Carbon::now())
-                ->with(['book' => fn ($q) => $q->withTrashed(), 'book.bookDetail' => fn ($q) => $q->withTrashed()])
-                ->get();
+            $overdueTransactions = $this->readQuery()->overdueLoans($studentId);
 
             // Count only those that are not yet scanned in returnedBooks queue
             foreach ($overdueTransactions as $ot) {
-                if (!in_array($ot->book_id, $this->returnedBooks)) {
+                if (! in_array($ot->book_id, $this->returnedBooks)) {
                     $overdueCount++;
                 } else {
                     // For the books that ARE scanned, calculate their fine
                     $due = Carbon::parse($ot->due_date);
                     if ($due->isPast() && ! $ot->isInsideLibrary()) {
-                        $totalFine += app(\App\Services\FineService::class)->overdueAmount($due, $ot->book?->bookDetail);
+                        $totalFine += app(FineService::class)->overdueAmount($due, $ot->book?->bookDetail);
                     }
                 }
             }
@@ -666,7 +548,7 @@ class CheckInBook extends Component
             'remaining' => max(0, $totalBorrowed - $returnedCount),
             'overdue' => $overdueCount,
             'total_fine' => $totalFine,
-            'return_date' => Carbon::now()->format('M d, Y')
+            'return_date' => Carbon::now()->format('M d, Y'),
         ];
     }
 
@@ -700,13 +582,13 @@ class CheckInBook extends Component
                 'name' => 'Unregistered Member',
                 'school_id' => $code,
                 'course' => 'Not Registered',
-                'status' => 'Inactive'
+                'status' => 'Inactive',
             ];
             $this->borrowedBooks = [];
             $this->updateStats();
             $this->errorMessage = 'This member ID is not registered in the database.';
         } else {
-            $student = Student::find($this->pendingStudentId);
+            $student = $this->readQuery()->studentById($this->pendingStudentId);
             if ($student) {
                 $this->loadMember($student);
             }
@@ -727,8 +609,8 @@ class CheckInBook extends Component
     #[On('report-lost')]
     public function openLostReport(int $loanId): void
     {
-        \App\Services\EmployeeRoleService::authorizeReturn();
-        BorrowingTransaction::where('school_id', $this->scannedMember['id'] ?? null)->whereNull('return_date')->whereNull('lost_at')->findOrFail($loanId);
+        EmployeeRoleService::authorizeReturn();
+        $this->readQuery()->loan($loanId, (int) ($this->scannedMember['id'] ?? 0), true, false);
         $this->lostModalLoanId = $loanId;
         $this->lostModalMode = 'report';
         $this->lostModalError = '';
@@ -736,8 +618,8 @@ class CheckInBook extends Component
 
     public function openLostCase(int $loanId, bool $found = false): void
     {
-        \App\Services\EmployeeRoleService::authorizeReturn();
-        $loan = BorrowingTransaction::where('school_id', $this->scannedMember['id'] ?? null)->whereNotNull('lost_at')->whereNull('return_date')->findOrFail($loanId);
+        EmployeeRoleService::authorizeReturn();
+        $loan = $this->readQuery()->loan($loanId, (int) ($this->scannedMember['id'] ?? 0), true, true);
         $this->lostModalLoanId = $loanId;
         $this->lostModalMode = $found || $loan->lost_resolved_at ? 'found' : 'resolve';
         unset($this->recoveredConditions[$loanId]);
@@ -753,21 +635,21 @@ class CheckInBook extends Component
 
     public function reportLost(int $loanId): void
     {
-        \App\Services\EmployeeRoleService::authorizeReturn();
+        EmployeeRoleService::authorizeReturn();
         try {
-            $student = Student::findOrFail($this->scannedMember['id'] ?? null);
+            $student = $this->readQuery()->studentById($this->scannedMember['id'] ?? null) ?? throw new \DomainException('Student not found.');
             $librarian = auth()->user()?->librarian ?? throw new \DomainException('A librarian profile is required.');
-            $bookId = BorrowingTransaction::where('school_id', $student->id)->whereKey($loanId)->value('book_id');
+            $bookId = $this->readQuery()->loan($loanId, (int) $student->id, true)->book_id;
             if (in_array($bookId, $this->returnedBooks)) {
                 throw new \DomainException('Remove this copy from the return queue before reporting it lost.');
             }
-            $outcomes = app(\App\Services\LostBookService::class)->report($student->id, $loanId, $librarian, $this->lostNotes[$loanId] ?? '');
+            $outcomes = app(LostBookService::class)->report($student->id, $loanId, auth()->user(), $this->lostNotes[$loanId] ?? '');
             $this->closeLostModal();
             $this->loadMember($student);
             $this->errorMessage = 'The book was reported lost. Borrowing is blocked until the case is resolved.'
-                . (in_array('reassigned', $outcomes, true) ? ' Affected reservation(s) were reassigned.' : '')
-                . (in_array('waitlisted', $outcomes, true) ? ' Affected reservation(s) were moved to the waitlist.' : '')
-                . (in_array('followup', $outcomes, true) ? ' Staff follow-up is required for a reservation with no linked student account.' : '');
+                .(in_array('reassigned', $outcomes, true) ? ' Affected reservation(s) were reassigned.' : '')
+                .(in_array('waitlisted', $outcomes, true) ? ' Affected reservation(s) were moved to the waitlist.' : '')
+                .(in_array('followup', $outcomes, true) ? ' Staff follow-up is required for a reservation with no linked student account.' : '');
         } catch (\Throwable $e) {
             report($e);
             $this->errorMessage = $e instanceof \DomainException ? $e->getMessage() : 'The lost report could not be saved. Please review the loan and try again.';
@@ -777,13 +659,15 @@ class CheckInBook extends Component
 
     public function resolveLost(int $loanId): void
     {
-        \App\Services\EmployeeRoleService::authorizeReturn();
+        EmployeeRoleService::authorizeReturn();
         try {
-            $student = Student::findOrFail($this->scannedMember['id'] ?? null);
+            $student = $this->readQuery()->studentById($this->scannedMember['id'] ?? null) ?? throw new \DomainException('Student not found.');
             $librarian = auth()->user()?->librarian ?? throw new \DomainException('A librarian profile is required.');
             $condition = $this->recoveredConditions[$loanId] ?? '';
-            if ($this->lostModalMode === 'found' && $condition === '') throw new \DomainException('Select the recovered book condition.');
-            app(\App\Services\LostBookService::class)->resolve($student->id, $loanId, $librarian, $this->resolutionNotes[$loanId] ?? '', $condition === '' ? null : (int) $condition);
+            if ($this->lostModalMode === 'found' && $condition === '') {
+                throw new \DomainException('Select the recovered book condition.');
+            }
+            app(LostBookService::class)->resolve($student->id, $loanId, auth()->user(), $this->resolutionNotes[$loanId] ?? '', $condition === '' ? null : (int) $condition);
             $this->closeLostModal();
             $this->loadMember($student);
             $this->errorMessage = 'The lost-book case was updated.';
@@ -796,10 +680,10 @@ class CheckInBook extends Component
 
     public function reopenWaitlist(int $loanId): void
     {
-        \App\Services\EmployeeRoleService::authorizeReturn();
+        EmployeeRoleService::authorizeReturn();
         try {
-            $loan = BorrowingTransaction::with('book')->where('school_id', $this->scannedMember['id'] ?? null)->whereNotNull('lost_at')->findOrFail($loanId);
-            app(\App\Services\ReservationWaitlistService::class)->reopen($loan->book->book_detail_id);
+            $loan = $this->readQuery()->loan($loanId, (int) ($this->scannedMember['id'] ?? 0), true, true);
+            app(ReservationWaitlistService::class)->reopen(auth()->user(), $loan->book->book_detail_id);
             $this->errorMessage = 'The waitlist was reopened.';
         } catch (\Throwable $e) {
             report($e);
@@ -809,14 +693,19 @@ class CheckInBook extends Component
 
     public function render()
     {
-        $lostLoans = empty($this->scannedMember['id']) ? collect() : BorrowingTransaction::with('book.bookDetail.bookData')
-            ->where('school_id', $this->scannedMember['id'])->whereNotNull('lost_at')->latest('id')->get();
-        $modalLoan = $this->lostModalLoanId ? BorrowingTransaction::with(['book.bookDetail.bookData', 'borrowType'])->where('school_id', $this->scannedMember['id'] ?? null)->find($this->lostModalLoanId) : null;
+        $lostLoans = empty($this->scannedMember['id']) ? collect() : $this->readQuery()->lostLoans($this->scannedMember['id']);
+        $modalLoan = $this->lostModalLoanId ? $this->readQuery()->loan($this->lostModalLoanId, (int) ($this->scannedMember['id'] ?? 0)) : null;
+
         return view('livewire.pages.dashboard.check-in-book', [
             'lostLoans' => $lostLoans,
             'modalLoan' => $modalLoan,
-            'modalReservationCount' => $this->lostModalMode === 'report' && $modalLoan?->book ? $modalLoan->book->reservations()->whereIn('reservation_status_id', [1, 2])->count() : 0,
-            'recoveryConditions' => \App\Models\BookCondition::whereIn('status', ['New', 'Good', 'Fair', 'Damaged'])->get(),
+            'modalReservationCount' => $this->lostModalMode === 'report' && $modalLoan?->book ? $this->readQuery()->copyReservationCount($modalLoan->book->id) : 0,
+            'recoveryConditions' => $this->readQuery()->recoveryConditions(),
         ]);
+    }
+
+    private function readQuery(): CirculationLookupQuery
+    {
+        return new CirculationLookupQuery(auth()->user());
     }
 }

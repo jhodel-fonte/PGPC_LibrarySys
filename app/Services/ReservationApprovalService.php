@@ -2,22 +2,35 @@
 
 namespace App\Services;
 
+use App\Models\Account;
 use App\Models\Book;
+use App\Models\BookDetail;
 use App\Models\BookReservation;
-use Illuminate\Support\Facades\DB;
+use App\Models\Student;
+use Illuminate\Database\QueryException;
 
 class ReservationApprovalService
 {
-    public function approve(int $id): void
+    public function approve(Account $actor, int $id): void
     {
-        $reservation = \App\Services\AuditTrail::transaction('Reservation approved', function () use ($id) {
+        AuditTrail::forActor($actor, function () use ($actor, $id) {
+            abort_unless(! $actor->isDeactivated() && EmployeeRoleService::can('manage_circulation', $actor), 403);
+            $this->performApprove($id);
+        }, 'reservation.approve');
+    }
+
+    private function performApprove(int $id): void
+    {
+        $reservation = AuditTrail::transaction('Reservation approved', function () use ($id) {
             $reference = BookReservation::findOrFail($id);
             $detailId = Book::withTrashed()->whereKey($reference->book_id)->value('book_detail_id');
-            \App\Models\BookDetail::withTrashed()->whereKey($detailId)->lockForUpdate()->firstOrFail();
-            \App\Models\Student::whereKey($reference->student_id)->lockForUpdate()->firstOrFail();
+            BookDetail::withTrashed()->whereKey($detailId)->lockForUpdate()->firstOrFail();
+            Student::whereKey($reference->student_id)->lockForUpdate()->firstOrFail();
             Book::withTrashed()->whereKey($reference->book_id)->lockForUpdate()->firstOrFail();
             $reservation = BookReservation::lockForUpdate()->findOrFail($id);
-            if ($reservation->book_id !== $reference->book_id || $reservation->student_id !== $reference->student_id) throw new \DomainException('The reservation changed. Please retry.');
+            if ($reservation->book_id !== $reference->book_id || $reservation->student_id !== $reference->student_id) {
+                throw new \DomainException('The reservation changed. Please retry.');
+            }
             $book = Book::withTrashed()->with(['bookDetail' => fn ($q) => $q->withTrashed(), 'bookDetail.bookData' => fn ($q) => $q->withTrashed()])->lockForUpdate()->find($reservation->book_id);
             if ((int) $reservation->reservation_status_id !== 1) {
                 throw new \DomainException('Only pending reservations can be approved.');
@@ -39,6 +52,7 @@ class ReservationApprovalService
                 throw new \DomainException('This issue is for library use only.');
             }
             $reservation->update(['reservation_status_id' => 2, 'approved_date' => now()]);
+
             return $reservation;
         });
 
@@ -55,8 +69,8 @@ class ReservationApprovalService
             ->where('due_date', '>', now())->orderBy('id')->chunkById(100, function ($reservations) {
                 foreach ($reservations as $reservation) {
                     try {
-                        $this->approve($reservation->id);
-                    } catch (\Illuminate\Database\QueryException $e) {
+                        AuditTrail::asSystem(fn () => $this->performApprove($reservation->id));
+                    } catch (QueryException $e) {
                         throw $e;
                     } catch (\DomainException $e) {
                         // Eligibility can change while a reservation waits for approval.

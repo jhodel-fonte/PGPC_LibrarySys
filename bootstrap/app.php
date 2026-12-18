@@ -1,9 +1,21 @@
 <?php
 
+use App\Exceptions\AccountDeactivatedException;
+use App\Http\Middleware\CheckPolicyAcknowledgements;
+use App\Http\Middleware\EnsureAccountEnabled;
+use App\Http\Middleware\EnsureEmailVerified;
+use App\Http\Middleware\EnsureStudentIsVerified;
+use App\Http\Middleware\EnsureStudentSetup;
+use App\Http\Middleware\PermissionMiddleware;
+use App\Http\Middleware\RoleMiddleware;
+use App\Http\Middleware\SetDatabaseIdentity;
+use App\Services\AuditTrail;
+use Illuminate\Auth\Middleware\RedirectIfAuthenticated;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -14,7 +26,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->authenticateSessions();
-        $middleware->web(append: [\App\Http\Middleware\EnsureAccountEnabled::class, \App\Http\Middleware\SetDatabaseIdentity::class]);
+        $middleware->web(append: [EnsureAccountEnabled::class, SetDatabaseIdentity::class]);
         $middleware->redirectGuestsTo(function (Request $request) {
             if ($request->is('admin*') || $request->is('librarian*') || $request->is('staff*') || $request->is('employee*')) {
                 return route('employee.login');
@@ -35,23 +47,34 @@ return Application::configure(basePath: dirname(__DIR__))
                 if (method_exists($user, 'isApprovedStudent') && ! $user->isApprovedStudent()) {
                     return $user->getVerificationRedirectRoute();
                 }
+
                 return route('student.dashboard');
             }
+
             return '/';
         });
 
         $middleware->alias([
-            'verified' => \App\Http\Middleware\EnsureEmailVerified::class,
-            'role' => \App\Http\Middleware\RoleMiddleware::class,
-            'permission' => \App\Http\Middleware\PermissionMiddleware::class,
-            'check_policy' => \App\Http\Middleware\CheckPolicyAcknowledgements::class,
-            'unauthenticated' => \Illuminate\Auth\Middleware\RedirectIfAuthenticated::class,
-            'student.verified' => \App\Http\Middleware\EnsureStudentIsVerified::class,
-            'student.setup' => \App\Http\Middleware\EnsureStudentSetup::class,
+            'verified' => EnsureEmailVerified::class,
+            'role' => RoleMiddleware::class,
+            'permission' => PermissionMiddleware::class,
+            'check_policy' => CheckPolicyAcknowledgements::class,
+            'unauthenticated' => RedirectIfAuthenticated::class,
+            'student.verified' => EnsureStudentIsVerified::class,
+            'student.setup' => EnsureStudentSetup::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->render(function (\App\Exceptions\AccountDeactivatedException $e, Request $request) {
+        $exceptions->render(function (HttpExceptionInterface $exception, Request $request) {
+            if ($exception->getStatusCode() === 403 && ! $request->attributes->get('audit.denial_recorded')) {
+                AuditTrail::security('access.denied', 'denied', $request->user(), ['reason' => 'forbidden']);
+                $request->attributes->set('audit.denial_recorded', true);
+            }
+
+            return null;
+        });
+
+        $exceptions->render(function (AccountDeactivatedException $e, Request $request) {
             if ($request->expectsJson()) {
                 return response()->json([
                     'error' => [

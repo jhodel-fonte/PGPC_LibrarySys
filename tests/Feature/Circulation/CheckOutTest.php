@@ -2,26 +2,46 @@
 
 namespace Tests\Feature\Circulation;
 
-use Tests\TestCase;
-use App\Models\Account;
-use App\Models\Student;
-use App\Models\Book;
-use App\Models\BookDetail;
-use App\Models\BookData;
-use App\Models\BorrowingTransaction;
-use App\Models\LibraryStatus;
-use App\Models\BookCondition;
-use Illuminate\Foundation\Testing\RefreshDatabase;
-use Livewire\Livewire;
+use App\Livewire\Components\Circulation\SearchEntityModal;
+use App\Livewire\Pages\Dashboard\BookManager;
+use App\Livewire\Pages\Dashboard\CheckInBook;
 use App\Livewire\Pages\Dashboard\CheckOutBook;
+use App\Livewire\Pages\Reservation\AdminDashboard;
+use App\Livewire\Pages\Reservation\Confirmation;
+use App\Models\Account;
+use App\Models\Book;
+use App\Models\BookCondition;
+use App\Models\BookData;
+use App\Models\BookDetail;
+use App\Models\BookReservation;
+use App\Models\BookType;
+use App\Models\BorrowingTransaction;
+use App\Models\BorrowType;
+use App\Models\Language;
+use App\Models\LibraryStatus;
+use App\Models\Publisher;
+use App\Models\ReservationWaitlist;
+use App\Models\Student;
+use App\Notifications\Alerts;
+use App\Services\FineService;
+use App\Services\LostBookService;
+use App\Services\ReservationSettings;
+use App\Services\ReservationWaitlistService;
 use Carbon\Carbon;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
+use Livewire\Livewire;
+use Tests\TestCase;
 
 class CheckOutTest extends TestCase
 {
     use RefreshDatabase;
 
     protected $librarian;
+
     protected $student;
+
     protected $book;
 
     protected function setUp(): void
@@ -49,19 +69,19 @@ class CheckOutTest extends TestCase
             'last_name' => 'Doe',
             'library_status_id' => 1, // Active
             'program' => 'BSCS',
-            'year_level' => '4'
+            'year_level' => '4',
         ]);
 
         // Create physical book (available for checkout)
-        $bookData = BookData::create(['book_title' => 'Test Book', 'subtitle' => 'BK', 'language_id' => \App\Models\Language::firstOrCreate(['lang' => 'English'])->id]);
-        $bookDetail = BookDetail::create(['book_data_id' => $bookData->id, 'call_number' => 'CN-123', 'format' => 'Book', 'book_type_id' => \App\Models\BookType::first()->id, 'publisher_id' => \App\Models\Publisher::first()->id]);
+        $bookData = BookData::create(['book_title' => 'Test Book', 'subtitle' => 'BK', 'language_id' => Language::firstOrCreate(['lang' => 'English'])->id]);
+        $bookDetail = BookDetail::create(['book_data_id' => $bookData->id, 'call_number' => 'CN-123', 'format' => 'Book', 'book_type_id' => BookType::first()->id, 'publisher_id' => Publisher::first()->id]);
         $this->book = Book::create([
             'book_detail_id' => $bookDetail->id,
             'book_condition_id' => 2, // Good
             'accession_number' => 'ACC-999',
             'code' => 'BAR-999',
             'status' => 'available',
-            'location' => 'Shelf A'
+            'location' => 'Shelf A',
         ]);
     }
 
@@ -119,7 +139,7 @@ class CheckOutTest extends TestCase
     public function test_approved_reservation_link_loads_student_and_copy_without_checkout(): void
     {
         $this->book->update(['status' => 'reserved']);
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id,
             'account_id' => $this->student->account_id, 'reservation_status_id' => 2,
             'reservation_date' => now(), 'due_date' => now()->addDay(),
@@ -135,14 +155,14 @@ class CheckOutTest extends TestCase
     public function test_reservation_search_lists_only_approved_pickups(): void
     {
         $this->book->update(['status' => 'reserved']);
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id,
             'account_id' => $this->student->account_id, 'reservation_status_id' => 1,
             'reservation_date' => now(), 'due_date' => now()->addDay(),
         ]);
 
         $modal = Livewire::actingAs($this->librarian)
-            ->test(\App\Livewire\Components\Circulation\SearchEntityModal::class, ['service' => 'check-out'])
+            ->test(SearchEntityModal::class, ['service' => 'check-out'])
             ->call('openModal')
             ->assertSet('reservationCount', 0);
 
@@ -157,12 +177,12 @@ class CheckOutTest extends TestCase
     public function test_fulfill_action_opens_checkout_without_changing_reservation(): void
     {
         $this->book->update(['status' => 'reserved']);
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id,
             'account_id' => $this->student->account_id, 'reservation_status_id' => 2,
             'reservation_date' => now(), 'due_date' => now()->addDay(),
         ]);
-        Livewire::actingAs($this->librarian)->test(\App\Livewire\Pages\Reservation\AdminDashboard::class)
+        Livewire::actingAs($this->librarian)->test(AdminDashboard::class)
             ->call('fulfillReservation', $reservation->id)
             ->assertRedirect(route('librarian.circulation-desk.borrow', ['reservation' => $reservation->id]));
         $this->assertSame(2, (int) $reservation->fresh()->reservation_status_id);
@@ -171,7 +191,7 @@ class CheckOutTest extends TestCase
 
     public function test_unapproved_reservation_link_does_not_load_checkout(): void
     {
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id,
             'account_id' => $this->student->account_id, 'reservation_status_id' => 1,
             'reservation_date' => now(), 'due_date' => now()->addDay(),
@@ -239,7 +259,7 @@ class CheckOutTest extends TestCase
         $this->assertDatabaseHas('borrowing_transactions', [
             'book_id' => $this->book->id,
             'school_id' => $this->student->id,
-            'return_date' => null
+            'return_date' => null,
         ]);
 
         $this->assertEquals('borrowed', $this->book->fresh()->status);
@@ -252,7 +272,7 @@ class CheckOutTest extends TestCase
         BorrowingTransaction::create([
             'book_id' => $this->book->id, 'school_id' => $this->student->id,
             'issued_by_id' => $this->librarian->librarian->id,
-            'borrow_type_id' => \App\Models\BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
+            'borrow_type_id' => BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
             'issued_condition_id' => 2, 'issued_date' => now(), 'due_date' => now()->addDay(), 'lost_at' => now(),
         ]);
         $component->call('confirmCheckout')->assertDispatched('checkout-failed')->assertNotDispatched('checkout-completed');
@@ -271,7 +291,7 @@ class CheckOutTest extends TestCase
         BorrowingTransaction::create([
             'book_id' => $other->id, 'school_id' => $this->student->id,
             'issued_by_id' => $this->librarian->librarian->id,
-            'borrow_type_id' => \App\Models\BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
+            'borrow_type_id' => BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
             'issued_condition_id' => 2, 'issued_date' => now(), 'due_date' => now()->addDay(),
         ]);
 
@@ -285,15 +305,15 @@ class CheckOutTest extends TestCase
         $loan = BorrowingTransaction::create([
             'book_id' => $this->book->id, 'school_id' => $this->student->id,
             'issued_by_id' => $this->librarian->librarian->id,
-            'borrow_type_id' => \App\Models\BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
+            'borrow_type_id' => BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
             'issued_condition_id' => 2, 'issued_date' => now(), 'due_date' => now()->addDay(),
         ]);
-        $this->assertTrue(\App\Services\ReservationSettings::hasCapacity($this->student->id));
+        $this->assertTrue(ReservationSettings::hasCapacity($this->student->id));
         $loan->update(['due_date' => now()->subDay()]);
-        $this->assertFalse(\App\Services\ReservationSettings::hasCapacity($this->student->id));
+        $this->assertFalse(ReservationSettings::hasCapacity($this->student->id));
         $loan->update(['due_date' => now()->addDay()]);
         config(['settings.library_config.max_loan_limit' => 1]);
-        $this->assertFalse(\App\Services\ReservationSettings::hasCapacity($this->student->id));
+        $this->assertFalse(ReservationSettings::hasCapacity($this->student->id));
     }
 
     public function test_librarian_can_report_and_resolve_a_lost_loan_from_the_return_screen(): void
@@ -303,18 +323,18 @@ class CheckOutTest extends TestCase
             ->call('handleSearchCode', '2026-0001')->call('handleSearchCode', 'BAR-999')
             ->call('confirmCheckout')->assertDispatched('checkout-completed');
         $loan = BorrowingTransaction::where('book_id', $this->book->id)->firstOrFail();
-        $return = Livewire::actingAs($this->librarian)->test(\App\Livewire\Pages\Dashboard\CheckInBook::class)
+        $return = Livewire::actingAs($this->librarian)->test(CheckInBook::class)
             ->call('handleSearchCode', '2026-0001')
             ->call('openLostReport', $loan->id)->assertSet('lostModalMode', 'report')
             ->set('lostNotes.'.$loan->id, 'Student reported it missing')
             ->call('reportLost', $loan->id);
         $this->assertNotNull($loan->fresh()->lost_at);
         $this->assertSame('lost', $this->book->fresh()->status);
-        Livewire::actingAs($this->librarian)->test(\App\Livewire\Pages\Dashboard\BookManager::class)
+        Livewire::actingAs($this->librarian)->test(BookManager::class)
             ->assertSee('Resolve lost book')->assertSee('ACC-999')
             ->set('inventoryView', 'Copies')->assertSee('Resolve lost book');
         Livewire::actingAs($this->librarian)->withQueryParams(['loan' => $loan->id])
-            ->test(\App\Livewire\Pages\Dashboard\CheckInBook::class)
+            ->test(CheckInBook::class)
             ->assertSet('lostModalLoanId', $loan->id)->assertSet('lostModalMode', 'resolve');
         $return->call('openLostCase', $loan->id)->assertSet('lostModalMode', 'resolve')
             ->set('resolutionNotes.'.$loan->id, 'Case settled')
@@ -323,7 +343,7 @@ class CheckOutTest extends TestCase
         $this->assertNull($loan->fresh()->return_date);
         $this->assertSame('lost', $this->book->fresh()->status);
         Livewire::actingAs($this->librarian)->withQueryParams(['loan' => $loan->id])
-            ->test(\App\Livewire\Pages\Dashboard\CheckInBook::class)
+            ->test(CheckInBook::class)
             ->assertSet('lostModalMode', 'found');
         $return->call('handleSearchCode', 'ACC-999')->assertSet('lostModalMode', 'found')
             ->set('resolutionNotes.'.$loan->id, 'Original copy found')
@@ -336,34 +356,40 @@ class CheckOutTest extends TestCase
 
     public function test_lost_copy_reassigns_an_approved_reservation_to_another_copy(): void
     {
-        \Illuminate\Support\Facades\Notification::fake();
+        Notification::fake();
         [$loan, $reservation] = $this->lostReservationFixture();
         $other = $this->book->replicate();
-        $other->accession_number = 'ACC-OTHER'; $other->code = 'BAR-OTHER'; $other->status = 'available'; $other->save();
+        $other->accession_number = 'ACC-OTHER';
+        $other->code = 'BAR-OTHER';
+        $other->status = 'available';
+        $other->save();
         $deadline = $reservation->due_date->toDateTimeString();
-        Livewire::actingAs($this->librarian)->withQueryParams(['loan' => $loan->id])->test(\App\Livewire\Pages\Dashboard\CheckInBook::class)
+        Livewire::actingAs($this->librarian)->withQueryParams(['loan' => $loan->id])->test(CheckInBook::class)
             ->call('openLostReport', $loan->id)->assertSee('1 active reservation');
-        $result = app(\App\Services\LostBookService::class)->report($this->student->id, $loan->id, $this->librarian->librarian, 'Reported missing');
+        $result = app(LostBookService::class)->report($this->student->id, $loan->id, $this->librarian, 'Reported missing');
         $this->assertSame(['reassigned'], $result);
         $this->assertDatabaseHas('book_reservations', ['id' => $reservation->id, 'book_id' => $other->id, 'reservation_status_id' => 2, 'due_date' => $deadline]);
         $this->assertSame('reserved', $other->fresh()->status);
         $this->assertSame('lost', $this->book->fresh()->status);
-        \Illuminate\Support\Facades\Notification::assertSentTo($this->student->account, \App\Notifications\Alerts::class);
+        Notification::assertSentTo($this->student->account, Alerts::class);
     }
 
     public function test_lost_last_copy_cancels_reservation_and_preserves_request_time_on_paused_waitlist(): void
     {
-        \Illuminate\Support\Facades\Notification::fake();
+        Notification::fake();
         [$loan, $reservation] = $this->lostReservationFixture();
-        $result = app(\App\Services\LostBookService::class)->report($this->student->id, $loan->id, $this->librarian->librarian, 'Reported missing');
+        $result = app(LostBookService::class)->report($this->student->id, $loan->id, $this->librarian, 'Reported missing');
         $this->assertSame(['waitlisted'], $result);
         $this->assertDatabaseHas('book_reservations', ['id' => $reservation->id, 'reservation_status_id' => 4]);
         $this->assertDatabaseHas('reservation_waitlist', ['account_id' => $this->student->account_id, 'book_reservation_id' => $reservation->id, 'status' => 'lost_unavailable', 'created_at' => $reservation->reservation_date->toDateTimeString()]);
-        \Illuminate\Support\Facades\Notification::assertSentTo($this->student->account, \App\Notifications\Alerts::class);
+        Notification::assertSentTo($this->student->account, Alerts::class);
         $other = $this->book->replicate();
-        $other->accession_number = 'ACC-OTHER'; $other->code = 'BAR-OTHER'; $other->status = 'available'; $other->save();
-        app(\App\Services\ReservationWaitlistService::class)->reopen($this->book->book_detail_id);
-        $newReservation = \App\Models\BookReservation::where('book_id', $other->id)->where('student_id', $this->student->id)->firstOrFail();
+        $other->accession_number = 'ACC-OTHER';
+        $other->code = 'BAR-OTHER';
+        $other->status = 'available';
+        $other->save();
+        app(ReservationWaitlistService::class)->reopen($this->librarian, $this->book->book_detail_id);
+        $newReservation = BookReservation::where('book_id', $other->id)->where('student_id', $this->student->id)->firstOrFail();
         $this->assertSame(1, (int) $newReservation->reservation_status_id);
         $this->assertTrue($newReservation->due_date->isFuture());
     }
@@ -372,12 +398,16 @@ class CheckOutTest extends TestCase
     {
         [$loan, $reservation] = $this->lostReservationFixture();
         $other = $this->book->replicate();
-        $other->accession_number = 'ACC-OTHER'; $other->code = 'BAR-OTHER'; $other->status = 'available'; $other->save();
+        $other->accession_number = 'ACC-OTHER';
+        $other->code = 'BAR-OTHER';
+        $other->status = 'available';
+        $other->save();
         $account = Account::factory()->create(['role_id' => 4, 'status_id' => 1]);
         $waiter = Student::create(['account_id' => $account->id, 'school_id_number' => 'WAIT-001', 'first_name' => 'Waiting', 'last_name' => 'Student', 'library_status_id' => 1]);
-        $entry = new \App\Models\ReservationWaitlist(['book_detail_id' => $this->book->book_detail_id, 'account_id' => $account->id, 'student_id' => $waiter->id]);
-        $entry->created_at = $reservation->reservation_date->copy()->subHour(); $entry->save();
-        $result = app(\App\Services\LostBookService::class)->report($this->student->id, $loan->id, $this->librarian->librarian, 'Reported missing');
+        $entry = new ReservationWaitlist(['book_detail_id' => $this->book->book_detail_id, 'account_id' => $account->id, 'student_id' => $waiter->id]);
+        $entry->created_at = $reservation->reservation_date->copy()->subHour();
+        $entry->save();
+        $result = app(LostBookService::class)->report($this->student->id, $loan->id, $this->librarian, 'Reported missing');
         $this->assertSame(['waitlisted'], $result);
         $this->assertDatabaseHas('book_reservations', ['book_id' => $other->id, 'student_id' => $waiter->id, 'reservation_status_id' => 1]);
         $this->assertDatabaseHas('reservation_waitlist', ['account_id' => $this->student->account_id, 'book_reservation_id' => $reservation->id, 'status' => 'waiting']);
@@ -386,10 +416,10 @@ class CheckOutTest extends TestCase
     public function test_lost_report_rolls_back_reservation_changes_if_fine_cannot_be_created(): void
     {
         [$loan, $reservation] = $this->lostReservationFixture();
-        \Illuminate\Support\Facades\DB::table('fine_types')->where('name', 'Overdue')->update(['name' => 'Unavailable']);
-        $this->mock(\App\Services\FineService::class)->shouldReceive('overdueAmount')->andReturn(100);
+        DB::table('fine_types')->where('name', 'Overdue')->update(['name' => 'Unavailable']);
+        $this->mock(FineService::class)->shouldReceive('overdueAmount')->andReturn(100);
         try {
-            app(\App\Services\LostBookService::class)->report($this->student->id, $loan->id, $this->librarian->librarian, 'Reported missing');
+            app(LostBookService::class)->report($this->student->id, $loan->id, $this->librarian, 'Reported missing');
             $this->fail('The report must fail if the overdue fine type is not configured.');
         } catch (\DomainException $e) {
             $this->assertSame('The Overdue fine type is not configured.', $e->getMessage());
@@ -406,14 +436,15 @@ class CheckOutTest extends TestCase
         $loan = BorrowingTransaction::create([
             'book_id' => $this->book->id, 'school_id' => $this->student->id,
             'issued_by_id' => $this->librarian->librarian->id,
-            'borrow_type_id' => \App\Models\BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
+            'borrow_type_id' => BorrowType::firstOrCreate(['name' => 'Regular Check-out'])->id,
             'issued_condition_id' => 2, 'issued_date' => now()->subDay(), 'due_date' => now()->addDay(),
         ]);
         $this->book->update(['status' => 'borrowed']);
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id, 'account_id' => $this->student->account_id,
             'reservation_status_id' => 2, 'reservation_date' => now()->subHour()->startOfSecond(), 'due_date' => now()->addDay()->startOfSecond(),
         ]);
+
         return [$loan, $reservation];
     }
 
@@ -449,18 +480,19 @@ class CheckOutTest extends TestCase
 
         $this->assertSame(1, BorrowingTransaction::where('book_id', $this->book->id)->whereNull('return_date')->count());
     }
+
     public function test_staff_cannot_exceed_the_active_reservation_limit(): void
     {
         foreach ([1, 2, 1] as $i => $status) {
             $copy = Book::create([
                 'book_detail_id' => $this->book->book_detail_id,
                 'book_condition_id' => 2,
-                'accession_number' => 'RES-'. $i,
-                'code' => 'RES-'. $i,
+                'accession_number' => 'RES-'.$i,
+                'code' => 'RES-'.$i,
                 'status' => 'reserved',
                 'location' => 'Shelf A',
             ]);
-            \App\Models\BookReservation::create([
+            BookReservation::create([
                 'book_id' => $copy->id, 'student_id' => $this->student->id,
                 'account_id' => $this->student->account_id, 'reservation_status_id' => $status,
                 'reservation_date' => now(), 'due_date' => now()->addDay(),
@@ -468,7 +500,7 @@ class CheckOutTest extends TestCase
         }
 
         Livewire::actingAs($this->librarian)
-            ->test(\App\Livewire\Pages\Reservation\AdminDashboard::class)
+            ->test(AdminDashboard::class)
             ->set('createSelectedStudentId', $this->student->id)
             ->set('createSelectedBookId', $this->book->id)
             ->call('submitManualReservation')
@@ -483,7 +515,7 @@ class CheckOutTest extends TestCase
         $this->book->bookDetail->update(['catalog_kind' => 'journal']);
         $this->book->bookDetail->periodicalIssue()->create(['borrowable' => false]);
         Livewire::actingAs($this->librarian)
-            ->test(\App\Livewire\Pages\Reservation\AdminDashboard::class)
+            ->test(AdminDashboard::class)
             ->set('createSelectedStudentId', $this->student->id)
             ->set('createSelectedBookId', $this->book->id)
             ->call('submitManualReservation')
@@ -522,26 +554,27 @@ class CheckOutTest extends TestCase
     public function test_cancelling_fulfilled_reservation_does_not_release_borrowed_copy(): void
     {
         $this->book->update(['status' => 'borrowed']);
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id,
             'account_id' => $this->student->account_id, 'reservation_status_id' => 3,
             'reservation_date' => now()->subDay(), 'due_date' => now()->addDay(),
         ]);
-        Livewire::actingAs($this->librarian)->test(\App\Livewire\Pages\Reservation\AdminDashboard::class)
+        Livewire::actingAs($this->librarian)->test(AdminDashboard::class)
             ->set('cancelReservationId', $reservation->id)
             ->call('confirmCancelReservation')
             ->assertDispatched('toast', fn ($event, $params) => str_contains($params['message'], 'Only active reservations'));
         $this->assertSame('borrowed', $this->book->fresh()->status);
         $this->assertSame(3, (int) $reservation->fresh()->reservation_status_id);
     }
+
     public function test_reservation_receipt_is_scoped_to_its_student(): void
     {
-        $reservation = \App\Models\BookReservation::create([
+        $reservation = BookReservation::create([
             'book_id' => $this->book->id, 'student_id' => $this->student->id,
             'account_id' => $this->student->account_id, 'reservation_status_id' => 1,
             'reservation_date' => now(), 'due_date' => now()->addDay(),
         ]);
-        $page = new \App\Livewire\Pages\Reservation\Confirmation();
+        $page = new Confirmation;
         $page->reference = str_pad((string) $reservation->id, 5, '0', STR_PAD_LEFT);
         $this->actingAs($this->student->account);
         $this->assertSame($reservation->id, $page->reservation()?->id);
@@ -557,5 +590,4 @@ class CheckOutTest extends TestCase
         $this->withoutMiddleware()->get('/student/reservations/confirmation/9')
             ->assertRedirect(route('student.reservations.confirmation', ['reservation' => '00009']));
     }
-
 }

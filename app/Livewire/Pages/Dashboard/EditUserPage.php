@@ -3,6 +3,7 @@
 namespace App\Livewire\Pages\Dashboard;
 
 use App\Models\Account;
+use App\Queries\AccountProfiles;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -75,13 +76,14 @@ class EditUserPage extends Component
     #[Computed]
     public function user()
     {
-        return Account::with(['role', 'student', 'librarian'])->find($this->id);
+        return app(AccountProfiles::class)->account(auth()->user(), $this->id);
     }
 
     #[Computed]
     public function isLibrarian(): bool
     {
         $roleName = $this->user?->role?->name;
+
         return in_array($roleName, ['Librarian', 'Head Librarian'], true) || (bool) $this->user?->librarian;
     }
 

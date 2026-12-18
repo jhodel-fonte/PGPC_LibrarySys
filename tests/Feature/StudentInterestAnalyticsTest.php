@@ -6,19 +6,56 @@ use App\Livewire\Pages\Dashboard\StudentInterestAnalytics;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class StudentInterestAnalyticsTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->actingAs(StaffActor::make());
+    }
+
     public function test_interest_counts_use_distinct_real_students_and_normalized_isbns(): void
     {
-        Schema::create('accounts', function (Blueprint $table) { $table->id(); $table->softDeletes(); });
-        Schema::create('students', function (Blueprint $table) { $table->id(); $table->integer('account_id'); $table->softDeletes(); });
-        Schema::create('user_histories', function (Blueprint $table) { $table->id(); $table->integer('user_id'); $table->string('isbn'); $table->integer('rating'); $table->boolean('is_seeded'); });
-        Schema::create('book_datas', function (Blueprint $table) { $table->id(); $table->string('book_title'); $table->softDeletes(); });
-        Schema::create('book_details', function (Blueprint $table) { $table->id(); $table->integer('book_data_id'); $table->string('isbn'); $table->string('catalog_kind'); $table->softDeletes(); });
-        Schema::create('categories', function (Blueprint $table) { $table->id(); $table->string('name'); $table->softDeletes(); });
-        Schema::create('book_data_category', function (Blueprint $table) { $table->integer('book_data_id'); $table->integer('category_id'); });
+        Schema::create('accounts', function (Blueprint $table) {
+            $table->id();
+            $table->softDeletes();
+        });
+        Schema::create('students', function (Blueprint $table) {
+            $table->id();
+            $table->integer('account_id');
+            $table->softDeletes();
+        });
+        Schema::create('user_histories', function (Blueprint $table) {
+            $table->id();
+            $table->integer('user_id');
+            $table->string('isbn');
+            $table->integer('rating');
+            $table->boolean('is_seeded');
+        });
+        Schema::create('book_datas', function (Blueprint $table) {
+            $table->id();
+            $table->string('book_title');
+            $table->softDeletes();
+        });
+        Schema::create('book_details', function (Blueprint $table) {
+            $table->id();
+            $table->integer('book_data_id');
+            $table->string('isbn');
+            $table->string('catalog_kind');
+            $table->softDeletes();
+        });
+        Schema::create('categories', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->softDeletes();
+        });
+        Schema::create('book_data_category', function (Blueprint $table) {
+            $table->integer('book_data_id');
+            $table->integer('category_id');
+        });
 
         foreach (range(1, 4) as $id) {
             DB::table('accounts')->insert(['id' => $id]);

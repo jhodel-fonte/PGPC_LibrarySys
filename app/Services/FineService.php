@@ -2,10 +2,12 @@
 
 namespace App\Services;
 
+use App\Models\Account;
+use App\Models\BookDetail;
 use App\Models\Fine;
 use App\Models\Librarian;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 
 class FineService
 {
@@ -17,9 +19,10 @@ class FineService
         return $due->lessThan($today) ? (int) $due->diffInDays($today) : 0;
     }
 
-    public function overdueAmount($dueDate, ?\App\Models\BookDetail $detail = null): float
+    public function overdueAmount($dueDate, ?BookDetail $detail = null): float
     {
         $rate = $detail?->daily_fine ?? config('settings.library_config.penalty_fee', config('settings.penalty_fee', 50));
+
         return $this->overdueDays($dueDate) * (float) $rate;
     }
 
@@ -41,15 +44,29 @@ class FineService
         }
         $days = max(0, (int) $due->diffInDays($paid->min($returned), false));
         $rate = (float) $fine->amount / $returnDays;
+
         return ['days' => $days, 'rate' => $rate, 'amount' => round($days * $rate, 2)];
     }
 
-    public function confirmOverduePayment(int $fineId, int $studentId, Librarian $librarian, string $paymentDate, string $receiptNumber): void
+    public function confirmOverduePayment(int $fineId, int $studentId, Account $actor, string $paymentDate, string $receiptNumber): void
     {
-        if (trim($receiptNumber) === '' || mb_strlen($receiptNumber) > 255 || ! \Illuminate\Support\Facades\Validator::make(['date' => $paymentDate], ['date' => 'required|date_format:Y-m-d'])->passes()) {
+        AuditTrail::forActor($actor, function () use ($fineId, $studentId, $actor, $paymentDate, $receiptNumber) {
+            abort_unless(! $actor->isDeactivated() && EmployeeRoleService::canManageFines($actor), 403);
+            $librarian = $actor->librarian;
+            if (! $librarian) {
+                throw new \DomainException('A librarian profile is required.');
+            }
+
+            return $this->performConfirmOverduePayment($fineId, $studentId, $librarian, $paymentDate, $receiptNumber);
+        }, 'fine.confirmOverduePayment');
+    }
+
+    private function performConfirmOverduePayment(int $fineId, int $studentId, Librarian $librarian, string $paymentDate, string $receiptNumber): void
+    {
+        if (trim($receiptNumber) === '' || mb_strlen($receiptNumber) > 255 || ! Validator::make(['date' => $paymentDate], ['date' => 'required|date_format:Y-m-d'])->passes()) {
             throw new \DomainException('A valid payment date and receipt number are required.');
         }
-        \App\Services\AuditTrail::transaction('Fine payment recorded', function () use ($fineId, $studentId, $librarian, $paymentDate, $receiptNumber) {
+        AuditTrail::transaction('Fine payment recorded', function () use ($fineId, $studentId, $librarian, $paymentDate, $receiptNumber) {
             $fine = Fine::where('student_id', $studentId)->lockForUpdate()->findOrFail($fineId);
             if ($fine->fine_status !== 'unpaid') {
                 throw new \DomainException('This fine is no longer unpaid.');
@@ -65,9 +82,22 @@ class FineService
         });
     }
 
-    public function confirmPayment(int $fineId, int $studentId, Librarian $librarian): void
+    public function confirmPayment(int $fineId, int $studentId, Account $actor): void
     {
-        \App\Services\AuditTrail::transaction('Fine marked paid', function () use ($fineId, $studentId, $librarian) {
+        AuditTrail::forActor($actor, function () use ($fineId, $studentId, $actor) {
+            abort_unless(! $actor->isDeactivated() && EmployeeRoleService::canManageFines($actor), 403);
+            $librarian = $actor->librarian;
+            if (! $librarian) {
+                throw new \DomainException('A librarian profile is required.');
+            }
+
+            return $this->performConfirmPayment($fineId, $studentId, $librarian);
+        }, 'fine.confirmPayment');
+    }
+
+    private function performConfirmPayment(int $fineId, int $studentId, Librarian $librarian): void
+    {
+        AuditTrail::transaction('Fine marked paid', function () use ($fineId, $studentId, $librarian) {
             $fine = Fine::where('student_id', $studentId)->lockForUpdate()->findOrFail($fineId);
 
             if ($fine->fine_status !== 'unpaid') {

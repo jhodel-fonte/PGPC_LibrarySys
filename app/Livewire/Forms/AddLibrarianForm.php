@@ -3,37 +3,38 @@
 namespace App\Livewire\Forms;
 
 use App\Models\Account;
-use App\Models\AccountStatus;
 use App\Models\Librarian;
-use App\Models\Permission;
 use App\Models\Role;
-use App\Services\UserService;
+use App\Services\EmployeeRoleService;
+use App\Services\StaffAccountCreator;
+use App\Services\StaffAccountValidation;
 use App\Traits\SanitizesRequestInput;
-use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Component;
 use Livewire\WithFileUploads;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class AddLibrarianForm extends Component
 {
-    use WithFileUploads, SanitizesRequestInput;
+    use SanitizesRequestInput, WithFileUploads;
 
     // Personal Information
     public string $firstName = '';
+
     public ?string $middleName = '';
+
     public string $lastName = '';
+
     public ?string $contactNum = '';
 
     // Account & Credentials
     public string $email = '';
+
     public string $schoolIdNumber = '';
 
     // Role & Permissions
     public string $role = '';
+
     public array $permissions = [
         // Cataloging
         'view_catalog' => false,
@@ -72,26 +73,9 @@ class AddLibrarianForm extends Component
 
     public function rules(): array
     {
-        $maxSetting = config('settings.user_images.max_size', config('settings.user_image_max_size', '5MB'));
-        $maxKb = $this->parseSizeToKilobytes($maxSetting);
+        $validation = app(StaffAccountValidation::class);
 
-        return [
-            // Personal Information
-            'firstName' => ['required', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'middleName' => ['nullable', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'lastName' => ['required', 'string', 'max:100', 'regex:/^[\pL\s\-.\']+$/u'],
-            'contactNum' => ['nullable', 'string', 'regex:/^[0-9+\-\s()]{7,20}$/'],
-            'email' => ['required', 'string', 'email:rfc', 'max:255', 'unique:accounts,email'],
-
-            // Staff Identification & Role
-            'schoolIdNumber' => ['required', 'string', 'max:50', 'unique:librarians,school_id_number'],
-            'role' => ['required', 'string', Rule::in(['librarian', 'librarian_head', 'head_librarian'])],
-            'permissions' => ['array'],
-            'permissions.*' => ['boolean'],
-
-            // Profile Picture
-            'photo' => ['nullable', 'image', 'mimes:png,jpg,jpeg,webp', "max:{$maxKb}"],
-        ];
+        return $validation->formatOnly($validation->librarianCreate($this->all()));
     }
 
     protected function messages(): array
@@ -182,159 +166,21 @@ class AddLibrarianForm extends Component
 
     public function save()
     {
-        $this->authorize('create', Librarian::class);
-
         $this->errorMessage = '';
-        $this->sanitizeInputs();
-
         try {
-            $this->validate();
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            $firstField = array_key_first($e->errors());
-            $firstMessage = $e->validator->errors()->first();
-            $this->dispatch('scroll-to-error', field: $firstField, message: $firstMessage);
-            $this->dispatch('toast', message: $firstMessage ?: 'Please check required fields.', type: 'error');
-            throw $e;
-        }
+            $profile = app(StaffAccountCreator::class)->createLibrarian(auth()->user(), $this->all());
+            session()->flash('status', 'Librarian account created successfully.');
+            session()->flash('successMessage', 'Librarian account created successfully.');
 
-        $disk = config('settings.user_images.disk', 'public');
-        $storedPath = null;
-
-        try {
-            // 1. Resolve role and active status
-            $targetRoleName = ($this->role === 'librarian_head' || $this->role === 'head_librarian')
-                ? 'Head Librarian'
-                : 'Librarian';
-
-            $roleId = Role::where('name', $targetRoleName)->value('id')
-                ?? throw new \RuntimeException("{$targetRoleName} role is not configured in the system.");
-
-            $statusId = AccountStatus::where('status_name', 'Active')->value('id')
-                ?? throw new \RuntimeException('Active account status is not configured in the system.');
-
-            // 2. Generate Account Credentials based on system configuration
-            $credentials = UserService::generateCredentials([
-                'school_id_number' => $this->schoolIdNumber,
-                'email' => $this->email,
-                'first_name' => $this->firstName,
-                'last_name' => $this->lastName,
-                'role' => $this->role,
-            ], role: $this->role ?: 'librarian');
-
-            // Ensure unique username with collision resolution
-            $baseUsername = $credentials['username'];
-            $username = $baseUsername;
-            $counter = 1;
-            while (Account::where('username', $username)->exists()) {
-                $username = $baseUsername . $counter;
-                $counter++;
-                if ($counter > 100) {
-                    throw new \RuntimeException('Unable to generate unique username.');
-                }
-            }
-
-            // 3. Atomically create Account, Librarian and assign permissions in DB transaction
-            $librarian = \App\Services\AuditTrail::transaction('Librarian account created', function () use ($roleId, $statusId, $username, $credentials) {
-                $account = Account::create([
-                    'role_id' => $roleId,
-                    'status_id' => $statusId,
-                    'username' => $username,
-                    'password_hash' => Hash::make($credentials['password']),
-                    'email' => $this->email,
-                    'is_email_verified' => true,
-                    'email_verified_at' => now(),
-                    'password_changed_at' => $credentials['force_change'] ? null : now(),
-                    'password_change_reminder' => $credentials['force_change'],
-                ]);
-
-                $librarianRecord = Librarian::create([
-                    'account_id' => $account->id,
-                    'school_id_number' => $this->schoolIdNumber,
-                    'first_name' => $this->firstName,
-                    'middle_name' => $this->middleName ?: null,
-                    'last_name' => $this->lastName,
-                    'contact_num' => $this->contactNum ?: null,
-                    'image_url' => null,
-                ]);
-
-                // Sync custom account permissions
-                if (!empty($this->permissions)) {
-                    $permissionsToSync = $this->permissions;
-                    if (array_key_exists('manage_circulation', $permissionsToSync)) {
-                        $isCircAllowed = (bool) $permissionsToSync['manage_circulation'];
-                        $permissionsToSync['view_circulation'] = $isCircAllowed;
-                        $permissionsToSync['borrow_book'] = $isCircAllowed;
-                        $permissionsToSync['return_book'] = $isCircAllowed;
-                    }
-
-                    $permissionRecords = Permission::whereIn('name', array_keys($permissionsToSync))
-                        ->get()
-                        ->keyBy('name');
-
-                    $syncData = [];
-                    foreach ($permissionsToSync as $permName => $isAllowed) {
-                        if (isset($permissionRecords[$permName])) {
-                            $syncData[$permissionRecords[$permName]->id] = [
-                                'is_allowed' => (bool) $isAllowed,
-                            ];
-                        }
-                    }
-
-                    if (!empty($syncData)) {
-                        $before = $account->permissions()->get()->mapWithKeys(fn ($permission) => [$permission->name => (bool) $permission->pivot->is_allowed])->all();
-                        $account->permissions()->sync($syncData);
-                        $after = $account->permissions()->get()->mapWithKeys(fn ($permission) => [$permission->name => (bool) $permission->pivot->is_allowed])->all();
-                        if ($before != $after) \App\Services\AuditTrail::record($account, 'permissions_changed', $before, $after);
-                    }
-                }
-
-                return $librarianRecord;
-            });
-
-            // 4. Safely store profile picture after DB transaction succeeds
-            if ($this->photo) {
-                $configuredDir = config('settings.profile_image_dir.librarian', '/storage/image/profile/librarian/');
-                $diskDir = trim(preg_replace('#^/?storage/#', '', $configuredDir), '/');
-                if (empty($diskDir)) {
-                    $diskDir = 'image/profile/librarian';
-                }
-
-                Storage::disk($disk)->makeDirectory($diskDir);
-                $storedPath = $this->photo->store($diskDir, $disk);
-
-                if ($storedPath) {
-                    $librarian->update(['image_url' => $storedPath]);
-                }
-            }
-
-            $fullName = e(trim("{$librarian->first_name} {$librarian->last_name}"));
-            session()->flash('status', "Librarian account for {$fullName} ({$librarian->school_id_number}) created successfully.");
-            session()->flash('successMessage', "Librarian account for {$fullName} ({$librarian->school_id_number}) created successfully.");
-
-            $prefix = \App\Services\EmployeeRoleService::getRoutePrefix();
-            return $this->redirect(route($prefix . 'user-management', ['type' => 'librarian']), navigate: true);
-
-        } catch (UniqueConstraintViolationException $e) {
-            if ($storedPath) {
-                Storage::disk($disk)->delete($storedPath);
-            }
-
-            Log::warning('Duplicate entry conflict when registering librarian: Employee ID or Email collision');
-            $this->errorMessage = 'A staff account with this Employee ID Number or Email Address already exists.';
-            $this->dispatch('scroll-to-error', field: 'schoolIdNumber', message: $this->errorMessage);
-            $this->dispatch('toast', message: $this->errorMessage, type: 'error');
-
-        } catch (\Throwable $e) {
-            if ($storedPath) {
-                Storage::disk($disk)->delete($storedPath);
-            }
-
-            Log::error('Librarian registration failed: ' . $e->getMessage(), [
-                'exception' => $e,
-            ]);
-
-            $this->errorMessage = 'Failed to create the librarian account. Please try again.';
-            $this->dispatch('scroll-to-error', field: 'error-banner', message: $this->errorMessage);
+            return $this->redirect(route(EmployeeRoleService::getRoutePrefix().'user-management', ['type' => 'librarian']), navigate: true);
+        } catch (ValidationException $exception) {
+            $this->setErrorBag($exception->validator->errors());
+            $this->dispatch('open-modal', title: 'Please review the form', message: $exception->validator->errors()->first(), type: 'error', options: ['showCancelButton' => false, 'confirmButtonText' => 'OK']);
+        } catch (HttpExceptionInterface $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            report($exception);
+            $this->errorMessage = 'The account could not be saved. Please try again.';
             $this->dispatch('toast', message: $this->errorMessage, type: 'error');
         }
     }
@@ -354,6 +200,7 @@ class AddLibrarianForm extends Component
         if (str_ends_with($size, 'K')) {
             return (int) substr($size, 0, -1);
         }
+
         return is_numeric($size) ? (int) $size : 5120;
     }
 

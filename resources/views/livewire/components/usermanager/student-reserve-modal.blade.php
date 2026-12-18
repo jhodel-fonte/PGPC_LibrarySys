@@ -72,7 +72,7 @@
                     <!-- Selected Book Preview -->
                     @if($selectedBookId)
                         @php
-                            $selBk = \App\Models\Book::with(['bookDetail.bookData.authors'])->find($selectedBookId);
+                            $selBk = $this->selectedReserveCopy;
                             $selTitle = $selBk?->bookDetail?->bookData?->book_title ?? 'Selected Book';
                             $selAuthors = $selBk?->bookDetail?->bookData?->authors?->map(fn($a) => $a->first_name . ' ' . $a->last_name)->join(', ') ?? 'Author';
                             $selCover = $selBk?->bookDetail?->cover_url ?: asset('images/' . config('settings.book_covers.default', 'book-cover.webp'));

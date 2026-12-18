@@ -12,21 +12,28 @@ class DatabaseIdentity
 
     public static function initialize(Connection $connection): void
     {
-        if ($connection->getDriverName() !== 'pgsql') return;
-        self::set($connection, self::$current ?? [app()->runningInConsole() ? 'system' : 'guest', ''], false);
+        if ($connection->getDriverName() !== 'pgsql') {
+            return;
+        }
+        self::set($connection, self::$current ?? ['guest', ''], false);
     }
 
     public static function forActor(?Account $actor, callable $callback): mixed
     {
         $connection = DB::connection();
-        if ($connection->getDriverName() !== 'pgsql') return $callback();
+        if ($connection->getDriverName() !== 'pgsql') {
+            return $callback();
+        }
         $previous = self::read($connection);
         $previousCurrent = self::$current;
-        $role = 'guest'; $studentId = '';
+        $role = 'guest';
+        $studentId = '';
         if ($actor && ! $actor->isDeactivated()) {
-            if ($actor->isAdmin()) $role = 'admin';
-            elseif ($actor->hasRole(EmployeeRoleService::STAFF_ROLES)) $role = 'librarian';
-            elseif ($actor->isStudent() && $actor->isApprovedStudent()) {
+            if ($actor->isAdmin()) {
+                $role = 'admin';
+            } elseif ($actor->hasRole(EmployeeRoleService::STAFF_ROLES)) {
+                $role = 'librarian';
+            } elseif ($actor->isStudent() && $actor->isApprovedStudent()) {
                 $role = 'student';
                 $studentId = (string) ($actor->student?->id ?? '');
             }
@@ -50,7 +57,10 @@ class DatabaseIdentity
     public static function system(callable $callback): mixed
     {
         $connection = DB::connection();
-        if ($connection->getDriverName() !== 'pgsql') return $callback();
+        if ($connection->getDriverName() !== 'pgsql') {
+            return $callback();
+        }
+
         return $connection->transaction(function () use ($connection, $callback) {
             $previous = self::read($connection);
             $previousCurrent = self::$current;
@@ -59,6 +69,7 @@ class DatabaseIdentity
             try {
                 $result = $callback();
                 self::set($connection, $previous, true);
+
                 return $result;
             } finally {
                 // Failed transactions restore SET LOCAL on rollback, including savepoints.
@@ -70,6 +81,7 @@ class DatabaseIdentity
     private static function read(Connection $connection): array
     {
         $row = $connection->selectOne("SELECT current_setting('app.current_user_role', true) AS role, current_setting('app.current_student_id', true) AS student_id");
+
         return [$row->role ?? '', $row->student_id ?? ''];
     }
 

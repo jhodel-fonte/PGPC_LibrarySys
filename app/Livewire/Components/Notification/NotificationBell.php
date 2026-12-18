@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\Components\Notification;
 
+use App\Services\NotificationInbox;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\On;
@@ -14,7 +15,7 @@ class NotificationBell extends Component
     #[Computed]
     public function unreadCount(): int
     {
-        return Auth::check() ? Auth::user()->unreadNotifications()->count() : 0;
+        return (new NotificationInbox(Auth::user()))->unreadCount();
     }
 
     #[On('notification-read')]

@@ -4,20 +4,29 @@ namespace App\Console\Commands;
 
 use App\Models\BorrowingTransaction;
 use App\Notifications\Alerts;
+use App\Services\AuditTrail;
+use App\Services\LibrarySettings;
+use App\Support\EmailUrl;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 class SendDueReminders extends Command
 {
     protected $signature = 'loans:send-due-reminders';
+
     protected $description = 'Queue advance reminders for outstanding loans';
 
     public function handle(): int
     {
+        return AuditTrail::asSystem(fn () => $this->performHandle());
+    }
+
+    private function performHandle(): int
+    {
         if (DB::connection(config('queue.connections.database.connection'))->getName() !== DB::connection()->getName()) {
             throw new \LogicException('Reminder jobs and loan markers must use the same database connection.');
         }
-        $days = max(1, (int) \App\Services\LibrarySettings::get('notifications.due_reminder_days'));
+        $days = max(1, (int) LibrarySettings::get('notifications.due_reminder_days'));
         $now = now();
 
         BorrowingTransaction::query()
@@ -56,22 +65,22 @@ class SendDueReminders extends Command
                             title: 'Book return reminder',
                             message: "Please return your borrowed book by {$dueDate}.",
                             type: 'warning',
-                            actionUrl: \App\Support\EmailUrl::route('student.borrow'),
+                            actionUrl: EmailUrl::route('student.borrow'),
                             actionText: 'View my loans',
                             bookTitle: $title,
                             dueDate: $dueDate,
                             channels: ['database', 'mail'],
                             sendSms: true,
-                            smsMessage: "PGPC Library: {$title}" . ($accession ? " (Accession {$accession})" : '') . " is due {$dueDate}. Please return it on time.",
+                            smsMessage: "PGPC Library: {$title}".($accession ? " (Accession {$accession})" : '')." is due {$dueDate}. Please return it on time.",
                             details: [
-                                'Loan reference' => 'LOAN-' . str_pad((string) $loan->id, 6, '0', STR_PAD_LEFT),
+                                'Loan reference' => 'LOAN-'.str_pad((string) $loan->id, 6, '0', STR_PAD_LEFT),
                                 'Accession number' => $accession,
                                 'Call number' => $detail?->call_number,
                                 'ISBN' => $detail?->isbn,
                                 'Borrowed on' => $loan->issued_date?->format('M d, Y'),
                                 'Loan type' => $loan->borrowType?->name,
                                 'Due date' => $dueDate,
-                                'Reminder window' => 'Due within ' . $days . ' days',
+                                'Reminder window' => 'Due within '.$days.' days',
                             ],
                         ))->onConnection('database')->beforeCommit());
                         $loan->due_reminder_for = $loan->due_date;

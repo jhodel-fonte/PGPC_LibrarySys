@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Livewire\Components\Usermanager\LibrarianTable;
 use App\Livewire\Components\Usermanager\StudentTable;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\StaffActor;
 use Tests\TestCase;
 
 class UserManagementTableQueryTest extends TestCase
@@ -14,11 +16,41 @@ class UserManagementTableQueryTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Schema::create('roles', function (Blueprint $t) { $t->id(); $t->string('name'); });
-        Schema::create('account_statuses', function (Blueprint $t) { $t->id(); $t->string('status_name'); });
-        Schema::create('accounts', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('role_id'); $t->unsignedBigInteger('status_id')->nullable(); $t->string('username')->nullable(); $t->string('email')->nullable(); $t->timestamp('last_login')->nullable(); $t->softDeletes(); });
-        Schema::create('students', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->string('first_name'); $t->string('last_name'); $t->string('school_id_number'); $t->string('program')->nullable(); $t->string('year_level')->nullable(); $t->softDeletes(); });
-        Schema::create('librarians', function (Blueprint $t) { $t->id(); $t->unsignedBigInteger('account_id'); $t->string('first_name'); $t->string('last_name'); $t->string('school_id_number'); $t->softDeletes(); });
+        Schema::create('roles', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        Schema::create('account_statuses', function (Blueprint $t) {
+            $t->id();
+            $t->string('status_name');
+        });
+        Schema::create('accounts', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('role_id');
+            $t->unsignedBigInteger('status_id')->nullable();
+            $t->string('username')->nullable();
+            $t->string('email')->nullable();
+            $t->timestamp('last_login')->nullable();
+            $t->softDeletes();
+        });
+        Schema::create('students', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->string('first_name');
+            $t->string('last_name');
+            $t->string('school_id_number');
+            $t->string('program')->nullable();
+            $t->string('year_level')->nullable();
+            $t->softDeletes();
+        });
+        Schema::create('librarians', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('account_id');
+            $t->string('first_name');
+            $t->string('last_name');
+            $t->string('school_id_number');
+            $t->softDeletes();
+        });
         DB::table('roles')->insert([['id' => 1, 'name' => 'Student'], ['id' => 2, 'name' => 'Librarian'], ['id' => 3, 'name' => 'Head Librarian']]);
         DB::table('account_statuses')->insert([['id' => 1, 'status_name' => 'Active'], ['id' => 2, 'status_name' => 'Locked']]);
         DB::table('accounts')->insert([
@@ -37,20 +69,20 @@ class UserManagementTableQueryTest extends TestCase
             ['id' => 1, 'account_id' => 4, 'first_name' => 'Dan', 'last_name' => 'D', 'school_id_number' => 'L1'],
             ['id' => 2, 'account_id' => 5, 'first_name' => 'Eve', 'last_name' => 'E', 'school_id_number' => 'L2'],
         ]);
-        $admin = \Mockery::mock(\App\Models\Account::class)->makePartial();
+        $admin = StaffActor::make();
         $admin->shouldReceive('hasRole')->with('Admin')->andReturn(true);
-        \Illuminate\Support\Facades\Auth::shouldReceive('user')->andReturn($admin);
+        Auth::shouldReceive('user')->andReturn($admin);
     }
 
     public function test_counts_filters_and_validated_sorting(): void
     {
-        $students = new StudentTable();
+        $students = new StudentTable;
         $students->sort = ['column' => 'invalid', 'direction' => 'invalid'];
         DB::enableQueryLog();
         $studentData = $students->render()->getData();
         $studentQueries = DB::getQueryLog();
         DB::flushQueryLog();
-        $staff = new LibrarianTable();
+        $staff = new LibrarianTable;
         $staffData = $staff->render()->getData();
         $staffQueries = DB::getQueryLog();
         DB::disableQueryLog();
